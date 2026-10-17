@@ -3,21 +3,31 @@ package com.ai.autoconfigure;
 import com.ai.autoconfigure.adapter.AiProviderAdapter;
 import com.ai.autoconfigure.adapter.DeepSeekAdapter;
 import com.ai.autoconfigure.adapter.OllamaAdapter;
+import com.ai.autoconfigure.adapter.OpenAiAdapter;
 import com.ai.autoconfigure.client.AiClient;
 import com.ai.autoconfigure.client.AiClientRegistry;
+import com.ai.autoconfigure.client.DefaultAiClient;
 import com.ai.autoconfigure.exception.AiException;
 import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.properties.AiCustomProperties;
+import com.ai.autoconfigure.properties.RetryProperties;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
 import com.ai.autoconfigure.repository.InMemoryAiHistoryRepository;
 import com.ai.autoconfigure.repository.RedisAiHistoryRepository;
 import com.ai.autoconfigure.vector.InMemoryVectorStore;
+import com.ai.autoconfigure.vector.OpenAiEmbeddingAdapter;
 import com.ai.autoconfigure.vector.VectorDocument;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
+import org.apache.hc.core5.http.ClassicHttpRequest;
+import org.apache.hc.core5.http.HttpHost;
+import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.io.CloseMode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +36,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.data.redis.core.ListOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -35,6 +46,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -290,6 +302,62 @@ class AiFeatureTest {
         verify(redisTemplate).delete("spring:ai:custom:history:s1");
     }
 
+    @Test
+    void inMemoryHistory_maxMessages_shouldTrimOldest() {
+        // 与 Redis 实现对齐: history.max-messages 在内存实现下同样生效，超出裁剪最旧消息
+        InMemoryAiHistoryRepository repository = new InMemoryAiHistoryRepository(3);
+        for (int i = 1; i <= 5; i++) {
+            repository.append("s", AiMessage.user("m" + i));
+        }
+        List<AiMessage> history = repository.getHistory("s");
+        assertThat(history).hasSize(3);
+        assertThat(history.get(0).getContent()).isEqualTo("m3");
+        assertThat(history.get(2).getContent()).isEqualTo("m5");
+
+        // 0 表示不限制（默认构造）
+        InMemoryAiHistoryRepository unlimited = new InMemoryAiHistoryRepository();
+        for (int i = 1; i <= 5; i++) {
+            unlimited.append("s", AiMessage.user("m" + i));
+        }
+        assertThat(unlimited.getHistory("s")).hasSize(5);
+    }
+
+    @Test
+    void embed_connectFailure_shouldRetryPerConfig() {
+        // 网络类失败应触发重试（与 chat 重试行为一致），max-attempts=3 时共尝试 3 次后抛出
+        AtomicInteger calls = new AtomicInteger();
+        CloseableHttpClient failingClient = new CloseableHttpClient() {
+            @Override
+            protected CloseableHttpResponse doExecute(HttpHost target, ClassicHttpRequest request, HttpContext context) {
+                calls.incrementAndGet();
+                throw new RuntimeException("connection reset");
+            }
+
+            @Override
+            public void close(CloseMode closeMode) {
+                // 测试桩无需清理资源
+            }
+
+            @Override
+            public void close() {
+                // 测试桩无需清理资源
+            }
+        };
+        AiCustomProperties props = new AiCustomProperties();
+        props.setBaseUrl("https://api.openai.com/v1");
+        props.setApiKey("sk-test");
+        props.setRetry(new RetryProperties());
+        props.getRetry().setEnable(true);
+        props.getRetry().setMaxAttempts(3);
+        props.getRetry().setBackoffDelay(1);
+        props.getEmbedding().setModelName("text-embedding-3-small");
+        DefaultAiClient client = new DefaultAiClient(new OpenAiAdapter(), new OpenAiEmbeddingAdapter(),
+                props, failingClient, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper());
+
+        assertThatThrownBy(() -> client.embed("hello")).isInstanceOf(AiException.class);
+        assertThat(calls.get()).isEqualTo(3);
+    }
+
     /**
      * 模拟 OpenAI 协议服务器：记录全部请求体；
      * 对话请求返回固定响应，嵌入请求按 input 数量动态返回向量（值恒为 [1,0,0]）
@@ -310,7 +378,14 @@ class AiFeatureTest {
                 port = server.getAddress().getPort();
                 byte[] resp = chatResponseBody.getBytes(StandardCharsets.UTF_8);
                 server.createContext("/", exchange -> {
-                    String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                    // Java 8 兼容读取请求体（readAllBytes 为 Java 9+ API）
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int len;
+                    while ((len = exchange.getRequestBody().read(chunk)) != -1) {
+                        buffer.write(chunk, 0, len);
+                    }
+                    String body = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
                     bodies.add(body);
                     byte[] out;
                     if (body.contains("\"input\"")) {

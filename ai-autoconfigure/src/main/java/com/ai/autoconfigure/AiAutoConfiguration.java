@@ -146,15 +146,16 @@ public class AiAutoConfiguration {
     }
 
     /**
-     * 会话历史仓库（memory 类型）：默认内存实现，
+     * 会话历史仓库（memory 类型）：默认内存实现，支持 history.max-messages 裁剪最旧消息，
      * 仅当 history.type 未配置或为 memory 时创建（与 redis 类型互斥，避免多 Bean 冲突）
      */
     @Bean
     @ConditionalOnProperty(prefix = "spring.ai.custom.history", name = "type",
             havingValue = "memory", matchIfMissing = true)
     @ConditionalOnMissingBean(AiHistoryRepository.class)
-    public AiHistoryRepository inMemoryAiHistoryRepository() {
-        return new InMemoryAiHistoryRepository();
+    public AiHistoryRepository inMemoryAiHistoryRepository(AiCustomProperties properties) {
+        return new InMemoryAiHistoryRepository(
+                properties.getHistory() != null ? properties.getHistory().getMaxMessages() : 0);
     }
 
     /**

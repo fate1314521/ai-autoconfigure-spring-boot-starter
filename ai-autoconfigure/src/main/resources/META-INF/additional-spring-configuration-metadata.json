@@ -194,7 +194,7 @@
     {
       "name": "spring.ai.custom.instances",
       "type": "java.util.Map<java.lang.String,com.ai.autoconfigure.properties.AiInstanceProperties>",
-      "description": "多实例配置: 实例名 -> 实例属性(provider/api-key/base-url/model-name 等)，未配置字段继承全局；通过 AiClientRegistry 按名称选择客户端."
+      "description": "多实例配置: 实例名 -> 实例属性(provider/api-key/base-url/model-name 等)，未配置字段继承全局；通过 AiClientRegistry 按名称选择客户端。注意: 连接池为全部实例共享，池大小仅由全局 max-connect 决定."
     }
   ],
   "hints": [

@@ -29,7 +29,7 @@ public class AiInstanceProperties {
     /** HTTP 超时毫秒（覆盖全局 timeout） */
     private Integer timeout;
 
-    /** 连接池最大连接数（覆盖全局 max-connect） */
+    /** 连接池最大连接数。注意: HTTP 连接池由主客户端与全部实例共享（超时代理才按实例请求级生效），池大小仅由全局 max-connect 初始化，实例级配置不改变池大小 */
     private Integer maxConnect;
 
     /** 单次回复 token 上限（覆盖全局 max-tokens） */

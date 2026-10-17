@@ -222,6 +222,17 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         if (texts == null || texts.isEmpty()) {
             return Collections.emptyList();
         }
+        // 与 chat 一致: 网络连接类失败按重试配置重试，业务错误不重试
+        if (retryTemplate == null) {
+            return doEmbed(texts);
+        }
+        return retryTemplate.execute(context -> doEmbed(texts));
+    }
+
+    /**
+     * 执行一次同步嵌入请求
+     */
+    private List<float[]> doEmbed(List<String> texts) {
         String endpoint = embeddingAdapter.buildEndpoint(properties);
         try {
             HttpPost httpPost = new HttpPost(endpoint);

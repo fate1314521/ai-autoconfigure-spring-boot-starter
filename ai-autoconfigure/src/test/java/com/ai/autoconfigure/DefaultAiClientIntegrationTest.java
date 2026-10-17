@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -207,7 +208,14 @@ class DefaultAiClientIntegrationTest {
 
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            byte[] body = exchange.getRequestBody().readAllBytes();
+            // Java 8 兼容读取请求体（readAllBytes 为 Java 9+ API）
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int len;
+            while ((len = exchange.getRequestBody().read(chunk)) != -1) {
+                buffer.write(chunk, 0, len);
+            }
+            byte[] body = buffer.toByteArray();
             receivedBodies.add(new String(body, StandardCharsets.UTF_8));
             byte[] resp = responseBody.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
