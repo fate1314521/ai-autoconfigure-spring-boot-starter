@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.ai</groupId>
+        <artifactId>ai-autoconfigure-parent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>ai-autoconfigure-spring-boot-starter</artifactId>
+    <packaging>pom</packaging>
+
+    <name>AI AutoConfigure Spring Boot Starter</name>
+    <description>Empty starter module - aggregates dependencies, no business code</description>
+
+    <dependencies>
+        <!-- 引入核心自动配置模块 -->
+        <dependency>
+            <groupId>com.ai</groupId>
+            <artifactId>ai-autoconfigure</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <!-- 传递必要的HTTP客户端 -->
+        <dependency>
+            <groupId>org.apache.httpcomponents.client5</groupId>
+            <artifactId>httpclient5</artifactId>
+        </dependency>
+
+        <!-- Spring Retry（重试机制） -->
+        <dependency>
+            <groupId>org.springframework.retry</groupId>
+            <artifactId>spring-retry</artifactId>
+        </dependency>
+
+        <!-- Reactor Core（流式接口） -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+        </dependency>
+
+        <!-- 可选：Actuator 健康检查 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- 可选：Resilience4j 熔断 -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-spring-boot2</artifactId>
+            <optional>true</optional>
+        </dependency>
+    </dependencies>
+</project>

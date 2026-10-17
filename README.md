@@ -1,0 +1,595 @@
+# ai-autoconfigure-spring-boot-starter
+
+开箱即用的 AI 大模型 Spring Boot Starter。业务项目只需引入 Maven 依赖 + YAML 简单配置，无需编写任何 Bean 注册代码，即可直接注入 `AiClient` 使用 AI 能力（同步、多轮、SSE 流式、模板对话、文本向量化、多实例切换）。
+
+- 兼容 Spring Boot **2.7.x / 3.x**（同时提供 `AutoConfiguration.imports` 与 `spring.factories` 注册）
+- 多厂商适配器模式：`openai` / `deepseek` / `qwen` / `ollama`，新增厂商零侵入
+- 内置连接池、超时、代理、重试、请求日志（api-key 自动脱敏）、健康检查、多会话历史隔离
+- 思考模式（推理）、自定义参数透传、预设消息模板、Redis 会话持久化、多 AI 实例、向量嵌入
+
+## 一、项目结构
+
+```
+ai-autoconfigure-parent (父POM，版本与依赖管理)
+├── ai-autoconfigure                          # 自动配置核心模块
+│   └── com.ai.autoconfigure
+│       ├── AiAutoConfiguration               # 自动配置主类
+│       ├── properties                        # 配置属性（含 Thinking/History/Embedding/Instance）
+│       ├── client                            # AiClient + DefaultAiClient + 多实例 Factory/Registry
+│       ├── adapter                           # 多厂商适配器（OpenAi/DeepSeek/Qwen/Ollama）
+│       ├── vector                            # 向量嵌入（AiEmbeddingAdapter/AiVectorStore）
+│       ├── template                          # AiPromptTemplate 模板渲染
+│       ├── model                             # ChatRequest / ChatResponse / AiMessage
+│       ├── exception                         # AiException 异常体系
+│       ├── repository                        # AiHistoryRepository（memory / redis）
+│       ├── interceptor                       # AiRequestInterceptor 拦截器扩展点
+│       ├── health                            # AiHealthIndicator 健康检查
+│       └── util                              # AiLogUtils 日志工具
+└── ai-autoconfigure-spring-boot-starter      # 聚合空 starter（仅 POM，业务项目引入此依赖）
+```
+
+## 二、快速开始
+
+### 1. 引入 Maven 依赖
+
+```xml
+<dependency>
+    <groupId>com.ai</groupId>
+    <artifactId>ai-autoconfigure-spring-boot-starter</artifactId>
+    <version>1.0.0</version>
+</dependency>
+```
+
+### 2. application.yml 配置
+
+```yaml
+spring:
+  ai:
+    custom:
+      enable: true                # 总开关，默认 false
+      provider: openai            # openai / deepseek / qwen / ollama
+      api-key: sk-xxxx
+      base-url: https://api.openai.com/v1
+      model-name: gpt-3.5-turbo
+      timeout: 30000              # HTTP 超时毫秒
+      max-connect: 10             # 连接池最大连接数
+      max-tokens: 1024
+      temperature: 0.7
+      stream:
+        enable: true              # 默认启用流式
+      retry:
+        enable: true              # 仅对连接类异常重试
+        max-attempts: 3
+        backoff-delay: 1000
+      log-request: true           # 请求日志（api-key 脱敏）
+      log-response: false
+      # proxy:                    # 可选代理（支持认证）
+      #   host: 127.0.0.1
+      #   port: 7890
+      #   username: user           # 可选，代理认证用户名
+      #   password: pass           # 可选，代理认证密码
+```
+
+> 以上为最简可用配置；**全量配置模板（含全部配置项注释、四大厂商切换示例、多实例/模板/思考/历史/嵌入）见 [十七、完整配置模板](#十七完整配置模板applicationyml-全量示例)**。
+
+### 3. 业务代码直接注入使用
+
+```java
+@RestController
+public class AiController {
+
+    @Autowired
+    private AiClient aiClient;
+
+    @GetMapping("/chat")
+    public String chat(String prompt) {
+        return aiClient.chat(prompt);
+    }
+}
+```
+
+完成。没有手动 Bean 注册，没有 SDK 侵入。
+
+## 三、核心 API（AiClient）
+
+| 方法 | 说明 |
+|---|---|
+| `String chat(String prompt)` | 普通同步对话，返回完整文本 |
+| `ChatResponse chat(ChatRequest request)` | 多轮对话，可携带历史消息、角色、参数覆盖 |
+| `Flux<String> streamChat(ChatRequest request)` | SSE 流式对话，返回增量文本流（reactor-core） |
+| `String chatWithTemplate(name, params)` | 按预设模板对话（yml 配置模板 + 占位符替换） |
+| `String chatWithTemplate(sessionId, name, params)` | 模板对话（指定会话隔离） |
+| `Flux<String> streamChatWithTemplate(name, params)` | 模板流式对话 |
+| `float[] embed(String text)` | 单条文本向量化 |
+| `List<float[]> embed(List<String> texts)` | 批量文本向量化 |
+| `List<AiMessage> getHistory(String sessionId)` | 获取指定会话历史 |
+| `void clearHistory(String sessionId)` | 清空指定会话历史 |
+| `void clearAllHistory()` | 清空所有会话历史 |
+
+### 多轮对话与多会话隔离
+
+```java
+ChatRequest request = new ChatRequest("继续刚才的话题");
+request.setSessionId("user-1001");           // sessionId 隔离不同用户上下文
+request.setSystemPrompt("你是一个 Java 技术专家");
+request.addUserHistory("什么是 Spring Boot？");
+request.addAssistantHistory("Spring Boot 是...");
+ChatResponse response = aiClient.chat(request);
+response.getContent();   // 回复文本
+response.getTotalTokens(); // token 消耗
+```
+
+### SSE 流式对话（Controller 中直接返回 Flux）
+
+```java
+@GetMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+public Flux<String> stream(String prompt) {
+    return aiClient.streamChat(new ChatRequest(prompt));
+}
+```
+
+> 说明：流式接口只依赖 `reactor-core`（已随 starter 传递），**不强制引入 WebFlux**；未使用流式时对项目零影响。
+
+## 四、思考模式（推理）
+
+```yaml
+spring:
+  ai:
+    custom:
+      thinking:
+        enable: true       # 启用思考模式
+        level: medium      # 强度等级，各厂商取值见下表
+```
+
+各厂商映射（均结合官方文档实现；未启用时不发送任何思考参数，普通模型零影响）：
+
+| provider | 请求参数 | level 取值 | 说明 |
+|---|---|---|---|
+| `openai` | `reasoning_effort` | `none` / `minimal` / `low` / `medium` / `high` / `xhigh` | 仅 o 系列 / gpt-5 等推理模型支持 |
+| `deepseek` | `"thinking": {"type": "enabled"/"disabled"}` 或 `reasoning_effort` | `none` / `low` / `high` / `max` | 默认 enabled；配 `level` 时走 `reasoning_effort`（low/high/max 同时开启思考） |
+| `qwen` | `enable_thinking: true/false` | —（可另配 `reasoning_effort`） | qwen3 等混合思考模型必须显式设置；true 需配合流式输出 |
+| `ollama` | `think: true/false/<字符串等级>` | 模型定义（如 `low` / `medium` / `high`，可用 `/api/show` 查询） | 显式 false 关闭思考型模型的默认思考 |
+
+请求级覆盖：`request.setThinking(false)` 可对单次请求关闭思考模式（优先于全局配置）。
+
+OpenAI 推理模型兼容（官方文档）：
+- 推理模型（`o1` / `o3` / `o4` / `gpt-5` 系列）不支持 `max_tokens` 与自定义 `temperature`，适配器自动改用 `max_completion_tokens` 并跳过 temperature；
+- 未覆盖的新模型可通过 `custom-params.max_completion_tokens` 显式走兼容路径；
+- 思考过程通过 `ChatResponse#getReasoningContent()` 返回（DeepSeek `reasoning_content` / Ollama `thinking` 同样支持）。
+
+## 五、自定义参数透传
+
+无需改 starter 代码即可传递任意厂商支持参数，两级合并（请求级覆盖全局同名键）：
+
+```yaml
+spring:
+  ai:
+    custom:
+      custom-params:            # 全局：合并进所有请求体顶层
+        user: my-app
+        frequency_penalty: 0.5
+```
+
+```java
+ChatRequest request = new ChatRequest("hi");
+request.setExtraParams(Map.of("top_p", 0.9));   // 请求级：仅本次生效
+```
+
+## 六、消息模板
+
+yml 预设模板，按名称调用，`{param}` 占位符替换：
+
+```yaml
+spring:
+  ai:
+    custom:
+      templates:
+        translate: "请将以下内容翻译成{lang}：{content}"
+        code-review: "请审查以下 Java 代码并给出改进建议：{code}"
+```
+
+```java
+String result = aiClient.chatWithTemplate("translate",
+        Map.of("lang", "英文", "content", "你好世界"));
+
+// 指定会话隔离
+aiClient.chatWithTemplate("user-1001", "translate", params);
+
+// 流式模板
+aiClient.streamChatWithTemplate("translate", params);
+```
+
+模板不存在时抛出 `AiException(code=AI_TEMPLATE_NOT_FOUND)`。
+
+## 七、Redis 会话历史持久化
+
+默认 `memory`（内存实现，重启丢失）。切换 Redis 持久化：
+
+```yaml
+spring:
+  ai:
+    custom:
+      history:
+        type: redis                        # memory(默认) / redis
+        ttl: 7d                            # 过期时间，0 表示不过期
+        key-prefix: "spring:ai:custom:history:"   # Redis key 前缀
+        max-messages: 100                  # 每会话最大消息条数（LTRIM 裁剪）
+```
+
+同时需引入（starter 已将 redis 设为 optional，不强制传递）：
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-data-redis</artifactId>
+</dependency>
+```
+
+- 存储结构：Redis List，`RPUSH` 追加 / `LRANGE` 读取 / `LTRIM` 裁剪 / TTL 自动过期
+- 配置 `type: redis` 但未引入依赖时**启动快速失败**，并给出明确提示
+- 业务方可实现 `AiHistoryRepository` 接口并注册 Bean，覆盖内置实现
+
+## 八、向量嵌入与向量检索
+
+### 1. 配置
+
+```yaml
+spring:
+  ai:
+    custom:
+      embedding:
+        model-name: text-embedding-3-small   # 配置后即启用 embed()
+        # base-url: https://其他嵌入服务地址   # 可选，默认回退全局 base-url
+        # api-key: sk-xxx                    # 可选，默认回退全局 api-key
+```
+
+> 各厂商常用嵌入模型：openai `text-embedding-3-small` / qwen `text-embedding-v3` / ollama `bge-m3`
+
+### 2. 使用
+
+```java
+// 单条向量化
+float[] vector = aiClient.embed("这是一段文本");
+
+// 批量向量化（顺序与输入一致）
+List<float[]> vectors = aiClient.embed(List.of("文本A", "文本B"));
+
+// 配合向量存储做相似度检索
+@Autowired
+private AiVectorStore vectorStore;
+
+vectorStore.add(new VectorDocument("doc-1", "文本A", vector));
+List<VectorDocument> top2 = vectorStore.search(queryVector, 2);  // 余弦相似度降序
+```
+
+- 嵌入协议自动适配：openai/qwen 等走 `{base-url}/embeddings`，ollama 走 `/api/embed`
+- 默认 `AiVectorStore` 为内存实现（余弦相似度）；对接 Milvus / Pinecone / pgvector 等只需实现 `AiVectorStore` 接口并注册 Bean
+
+## 九、多实例配置
+
+一个项目同时使用多个不同 AI 账号 / 模型：
+
+```yaml
+spring:
+  ai:
+    custom:
+      enable: true
+      provider: openai                 # 全局默认
+      api-key: sk-global
+      base-url: https://api.openai.com/v1
+      model-name: gpt-4o
+      instances:
+        ds:                            # 实例1：DeepSeek
+          provider: deepseek
+          api-key: sk-deepseek
+          base-url: https://api.deepseek.com
+          model-name: deepseek-chat
+        local:                         # 实例2：本地 Ollama
+          provider: ollama
+          model-name: llama3
+        vision:                        # 实例3：仅换模型，其余继承全局
+          model-name: gpt-4o-mini
+```
+
+```java
+@Autowired
+private AiClientRegistry registry;
+
+// 按名称动态选择客户端
+String answer = registry.getClient("ds").chat("你好");
+String local  = registry.getClient("local").chat("你好");
+
+registry.getDefaultClient();   // 全局配置构建的主客户端
+registry.getAllClients();      // 全部实例
+registry.getInstanceNames();   // [default, ds, local, ...]
+```
+
+规则：
+- 实例未配置的字段（api-key / base-url / provider / timeout 等）自动**继承全局配置**
+- `default` 为保留实例名（指向主客户端），实例名不能为空，否则启动报错
+- 每个实例独立创建适配器与参数，但**共享 HTTP 连接池**（超时/代理按请求级配置互不影响）
+- 多实例同样支持思考模式与嵌入（实例级 `thinking: true`、`custom-params` 覆盖全局）
+
+## 十、配置说明
+
+所有配置统一在 `spring.ai.custom` 前缀下，IDE 中有完整提示（内置 configuration metadata）：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `enable` | `false` | 总开关，`true` 才触发自动装配 |
+| `provider` | `openai` | 厂商：`openai` / `deepseek` / `qwen` / `ollama` |
+| `api-key` | 无 | API 密钥；openai/deepseek/qwen 必填（启动校验），ollama 可不填 |
+| `base-url` | 无 | 服务地址；ollama 缺省 `http://localhost:11434` |
+| `model-name` | `gpt-3.5-turbo` | 模型名称 |
+| `timeout` | `30000` | HTTP 连接/响应超时（毫秒）；响应超时对流式 SSE 指相邻数据包最大间隔，持续输出不会误断 |
+| `max-connect` | `10` | 连接池最大连接数（总连接与单路由相同）；并发超过时排队获取连接，约 10 秒仍无空闲连接则快速失败（而非排队 3 分钟假死） |
+| `proxy.host` / `proxy.port` | 无 | 可选 HTTP 代理（`username` / `password` 可选，配置后自动附加 Basic 认证） |
+| `stream.enable` | `false` | 默认是否流式 |
+| `max-tokens` | `1024` | 单次回复 token 上限 |
+| `temperature` | `0.7` | 随机性参数 |
+| `retry.enable` | `false` | 是否启用重试（基于 Spring Retry） |
+| `retry.max-attempts` | `3` | 最大重试次数 |
+| `retry.backoff-delay` | `1000` | 重试间隔毫秒 |
+| `log-request` | `true` | 打印请求日志（api-key 自动脱敏为 `sk-1****3456`） |
+| `log-response` | `false` | 打印响应日志 |
+| `auth-header` | `Authorization` | 鉴权头名称（网关类服务可改 `api-key` / `x-api-key`） |
+| `auth-value-prefix` | `Bearer ` | 鉴权值前缀（可设为空串发送裸 key） |
+| `default-session-id` | `default` | 默认会话ID |
+| `custom-params` | 无 | 全局自定义参数（合并进请求体顶层） |
+| `templates` | 无 | 预设消息模板：模板名 -> 模板文本 |
+| `thinking.enable` / `thinking.level` | 无 | 思考模式开关与强度 |
+| `history.type` / `ttl` / `key-prefix` / `max-messages` | memory / 7d / 前缀 / 100 | 会话历史存储 |
+| `embedding.enable` / `model-name` / `base-url` / `api-key` | true / 无 / 回退全局 | 向量嵌入 |
+| `instances.<name>.*` | 继承全局 | 多实例覆盖项 |
+
+**启动校验**：`enable=true` 时，若 openai/deepseek/qwen 缺少 `api-key` 或 `base-url`，项目启动直接报错，防止运行期才发现配置缺失。
+
+## 十一、多厂商接入
+
+| provider | base-url 示例 | 常用 model-name | 思考模式 |
+|---|---|---|---|
+| `openai` | `https://api.openai.com/v1` | `gpt-3.5-turbo` / `gpt-4o` / `o3-mini` / `gpt-5` | `reasoning_effort` |
+| `deepseek` | `https://api.deepseek.com` | `deepseek-chat` / `deepseek-reasoner` | `thinking: {type}` / `reasoning_effort` |
+| `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-turbo` / `qwen-plus` / `qwen3-*` | `enable_thinking` |
+| `ollama` | `http://localhost:11434`（可省略） | `llama3` / `qwen3` 等 | `think` |
+
+## 自定义厂商扩展（无需修改 starter）
+
+业务方只需两步即可接入任意新厂商（如 Moonshot Kimi、智谱 GLM、字节豆包等），完全零侵入：
+
+**第 1 步**：实现 `AiProviderAdapter` 接口（OpenAI 兼容服务可直接继承 `OpenAiAdapter` 只覆盖 endpoint）并声明为 Spring Bean：
+
+```java
+@Component
+public class MoonshotAdapter extends OpenAiAdapter {
+    @Override
+    public String getProviderName() { return "moonshot"; }   // 自定义厂商名
+
+    @Override
+    public String buildEndpoint(AiCustomProperties props) {
+        return props.getBaseUrl() + "/chat/completions";
+    }
+}
+```
+
+**第 2 步**：yml 中直接使用自定义厂商名（含多实例场景）：
+
+```yaml
+spring:
+  ai:
+    custom:
+      provider: moonshot        # 任意自定义厂商名（不区分大小写）
+```
+
+实现原理：自动配置将内置四厂商 + 业务方所有 `AiProviderAdapter` Bean 汇聚到 `AiProviderAdapterRegistry`（同名厂商覆盖内置实现），主客户端、多实例、健康检查均从注册表按 `provider` 配置解析，因此新增厂商无需改动 starter 任何代码。未知 provider 启动即报错并列出当前可用厂商。
+
+自定义厂商的向量化：OpenAI 兼容协议的可直接注册 `OpenAiEmbeddingAdapter` Bean；其余协议实现 `AiEmbeddingAdapter` 接口。
+
+## 十二、异常体系
+
+所有异常继承 `AiException`（携带 `code` + `message`），按场景细分：
+
+| 异常 | code | 触发场景 | 是否重试 |
+|---|---|---|---|
+| `AiConnectException` | `AI_CONNECT_ERROR` | 连接失败、网络超时 | 是 |
+| `AiAuthException` | `AI_AUTH_ERROR` | api-key 错误、401/403 | 否 |
+| `AiRateLimitException` | `AI_RATE_LIMIT` | 429 限流 | 否 |
+| `AiResponseException` | `AI_RESPONSE_ERROR` | 模型返回错误码、请求构建失败 | 否 |
+
+其余业务错误码：`AI_TEMPLATE_NOT_FOUND`（模板不存在）、`AI_EMBEDDING_DISABLED`（嵌入未启用）、`AI_INSTANCE_NOT_FOUND`（实例不存在）、`AI_PROVIDER_UNSUPPORTED`（不支持的厂商）。
+
+## 十三、扩展点
+
+| 扩展点 | 默认实现 | 自定义方式 |
+|---|---|---|
+| `AiHistoryRepository` | 内存 / Redis | 实现接口并注册 Bean（覆盖自动配置） |
+| `AiVectorStore` | 内存余弦检索 | 实现接口对接 Milvus / Pinecone / pgvector |
+| `AiRequestInterceptor` | 无 | 实现 `beforeRequest` / `afterResponse` 并注册 Bean |
+| `AiClient` | DefaultAiClient | 注册自定义 Bean 覆盖 |
+| `AiEmbeddingAdapter` | OpenAI 兼容 / Ollama | 注册自定义 Bean 覆盖 |
+| 熔断（可选） | 预留 | 引入 resilience4j 并在自定义 AiClient 中装饰调用 |
+
+## 十四、健康检查
+
+引入 `spring-boot-starter-actuator` 后自动生效，`/actuator/health` 中会展示 AI 服务连通性（探测路径由适配器决定：Ollama `/api/tags`、OpenAI 兼容 `/models`）：
+
+探测机制（真实 HTTP 请求验证）：
+- HTTP 200 → `UP`（详情含 provider / baseUrl / model）
+- 其他状态码（如 401 鉴权失败、429 限流）→ `DOWN`（详情含 status）
+- 连接失败 / 超时 → `DOWN`（详情含 error），且**不向外抛异常**（Actuator 约定）
+- 探测使用**独立 5 秒短超时**，AI 服务挂起时不会阻塞整个 `/actuator/health` 端点
+
+```json
+{
+  "components": {
+    "ai": {
+      "status": "UP",
+      "details": { "provider": "openai", "baseUrl": "https://api.openai.com/v1", "model": "gpt-3.5-turbo" }
+    }
+  }
+}
+```
+
+## 十五、常见问题（FAQ）
+
+**Q1：引入依赖后没有生效？**
+检查 `spring.ai.custom.enable` 是否为 `true`（默认 `false`）。
+
+**Q2：启动报 "api-key 必填"？**
+openai/deepseek/qwen 需要配置 `spring.ai.custom.api-key`；本地 ollama 无需。
+
+**Q3：流式接口需要 WebFlux 吗？**
+不需要。`streamChat` 仅依赖 `reactor-core`；Web 服务中返回 `Flux<String>` 需要 WebFlux 或支持响应式返回值的 MVC 版本。不使用流式接口时无任何影响。
+
+**Q4：如何切换厂商？**
+只改 `spring.ai.custom.provider` 与对应的 `api-key` / `base-url` / `model-name`，代码零改动。
+
+**Q5：重试会重复扣费吗？**
+重试仅对 `AiConnectException`（网络类）生效；鉴权失败、限流、模型报错等业务异常不会重试。
+
+**Q6：思考模式对普通模型有影响吗？**
+无。`thinking.enable` 未显式配置为 true 时不发送任何思考参数；`ChatRequest.setThinking(false)` 可对单次请求关闭。
+
+**Q7：Redis 历史报错 "需要引入 spring-boot-starter-data-redis"？**
+`history.type=redis` 依赖 spring-data-redis，请按第六节补充依赖并配置 Redis 连接（`spring.data.redis.*`）。
+
+**Q8：嵌入请求数量与返回不一致？**
+starter 内置了数量校验（期望数 != 实际数即抛 `AiResponseException`），请检查嵌入服务端配置与 `embedding.model-name`。
+
+**Q9：Spring Boot 2.x 和 3.x 都支持吗？**
+支持。starter 同时提供 Boot 3 的 `AutoConfiguration.imports` 与 Boot 2 的 `spring.factories` 注册。构建 Boot 3 版本可使用父 POM 的 `spring-boot-3` profile：`mvn clean install -Pspring-boot-3`。
+
+## 十七、完整配置模板（application.yml 全量示例）
+
+以下为 `spring.ai.custom` 全部配置项的完整模板，可直接复制后按需删减（所有项均有注释说明与默认值）：
+
+```yaml
+spring:
+  ai:
+    custom:
+      # ==================== 基础配置 ====================
+      enable: true                        # 总开关（默认 false，true 才触发自动装配）
+      provider: openai                    # 厂商: openai / deepseek / qwen / ollama，或自定义厂商名（不区分大小写）
+      api-key: sk-xxxx                    # API 密钥（openai/deepseek/qwen 必填，启动校验；ollama 可不填）
+      base-url: https://api.openai.com/v1 # 服务地址（ollama 缺省 http://localhost:11434，可不填）
+      model-name: gpt-4o                  # 模型名称
+      timeout: 30000                      # HTTP 连接/响应超时（毫秒）
+      max-connect: 10                     # 连接池最大连接数（总连接与单路由相同）
+
+      # ---- 可选代理（支持 Basic 认证）----
+      # proxy:
+      #   host: 127.0.0.1
+      #   port: 7890
+      #   username: proxy-user            # 可选，配置后自动附加代理认证
+      #   password: proxy-pass
+
+      # ==================== 采样与流式 ====================
+      max-tokens: 1024                    # 单次回复 token 上限（openai 推理模型自动映射为 max_completion_tokens）
+      temperature: 0.7                    # 随机性参数（0~2，推理模型自动跳过）
+      stream:
+        enable: false                     # 默认是否 SSE 流式（streamChat 请求级可覆盖）
+
+      # ==================== 重试 ====================
+      retry:
+        enable: true                      # 仅对连接类异常（AiConnectException）重试
+        max-attempts: 3
+        backoff-delay: 1000               # 重试间隔（毫秒）
+
+      # ==================== 日志 ====================
+      log-request: true                   # 请求日志（api-key 自动脱敏为 sk-1****3456）
+      log-response: false                 # 响应日志（含 token 消耗与耗时）
+
+      # ==================== 鉴权定制 ====================
+      auth-header: Authorization          # 鉴权头名称（网关类服务可改 api-key / x-api-key）
+      auth-value-prefix: "Bearer "        # 鉴权值前缀（可设为 "" 直接发送裸 key）
+
+      # ==================== 会话 ====================
+      default-session-id: default         # 未显式指定 sessionId 时使用
+
+      # ==================== 自定义参数透传（全局，合并进请求体顶层）====================
+      custom-params:
+        # max_completion_tokens: 2048     # 例：新模型显式走 OpenAI 推理兼容路径
+        # frequency_penalty: 0.5
+
+      # ==================== 思考模式（推理）====================
+      thinking:
+        enable: false                     # true/false/null(不发送任何思考参数，普通模型零影响)
+        level: medium                     # openai: none/minimal/low/medium/high/xhigh
+                                          # deepseek: none/low/high/max
+                                          # ollama: 模型定义字符串（如 low/medium/high）
+
+      # ==================== 消息模板 ====================
+      templates:
+        translate: "请将以下内容翻译成{lang}：{content}"
+        code-review: "请审查以下 Java 代码并给出改进建议：{code}"
+
+      # ==================== 会话历史持久化 ====================
+      history:
+        type: memory                      # memory(默认，重启丢失) / redis(持久化，需引入 spring-boot-starter-data-redis)
+        ttl: 7d                           # redis 过期时间（如 7d / 24h；0 表示不过期）
+        key-prefix: "spring:ai:custom:history:"   # redis key 前缀 + sessionId
+        max-messages: 100                 # 每会话最大消息条数（超出 LTRIM 裁剪；0 不限制）
+
+      # ==================== 向量嵌入 ====================
+      embedding:
+        enable: true                      # 需同时配置 model-name 才启用 embed()
+        model-name: text-embedding-3-small  # openai: text-embedding-3-small / qwen: text-embedding-v3 / ollama: bge-m3
+        # base-url: https://嵌入服务地址    # 可选，默认回退全局 base-url
+        # api-key: sk-xxx                 # 可选，默认回退全局 api-key
+
+      # ==================== 多实例（可同时使用多个厂商/账号/模型）====================
+      instances:
+        ds:                               # 实例名 -> 覆盖项（未配置字段继承全局；"default" 为保留名）
+          provider: deepseek
+          api-key: sk-deepseek
+          base-url: https://api.deepseek.com
+          model-name: deepseek-chat
+          thinking: true                  # 实例级思考开关（与全局隔离，互不影响）
+        local:
+          provider: ollama
+          model-name: qwen3
+          thinking: false
+        cheap:
+          model-name: gpt-4o-mini         # 仅换模型，其余全部继承全局
+
+  # ---- history.type=redis 时需配置 Redis 连接（spring-boot-starter-data-redis）----
+  # data:
+  #   redis:
+  #     host: localhost
+  #     port: 6379
+  #     password:
+  #     database: 0
+
+# ---- 健康检查（可选，引入 spring-boot-starter-actuator 后自动生效）----
+# management:
+#   endpoints:
+#     web:
+#       exposure:
+#         include: health
+#   health:
+#     show-details: always
+```
+
+### 四大厂商最小切换示例
+
+| 场景 | 需改动的配置 |
+|---|---|
+| OpenAI | `provider: openai` + `api-key` + `base-url: https://api.openai.com/v1` |
+| DeepSeek | `provider: deepseek` + `api-key` + `base-url: https://api.deepseek.com` |
+| 通义千问 | `provider: qwen` + `api-key` + `base-url: https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| Ollama 本地 | `provider: ollama` + `model-name: llama3`（api-key / base-url 均可省略） |
+| 自定义厂商 | 注册 `AiProviderAdapter` Bean 后 `provider: <厂商名>`（见十一节） |
+
+切换厂商只改 yml，业务代码零改动。
+
+## 十八、本地构建与测试
+
+```bash
+# 编译 + 测试 + 安装到本地仓库
+mvnw.cmd clean install
+
+# 仅运行测试
+mvnw.cmd test -pl ai-autoconfigure
+```
+
+内置 59 个单元测试：覆盖装配开关、多厂商适配器选择、**自定义厂商注册与覆盖**、各厂商官方参数映射（OpenAI 推理模型 max_completion_tokens / DeepSeek thinking / Qwen enable_thinking / Ollama options+think）、多实例 thinking 隔离合并、自定义 Bean 覆盖、启动校验、多实例注册与动态选择、模板渲染、思考/自定义参数透传、文本向量化与相似度检索、健康检查真实探测（UP/DOWN/不可达/路径拼接/鉴权头）、**超时与连接池行为（响应超时快速失败、池耗尽约 10 秒快速失败、连接复用）**、Redis 历史仓库（Mock 验证 RPUSH/LTRIM/EXPIRE），以及基于内置 HTTP Server 模拟的真实通讯链路（同步对话、SSE 流式、异常映射、重试、会话历史持久化）。

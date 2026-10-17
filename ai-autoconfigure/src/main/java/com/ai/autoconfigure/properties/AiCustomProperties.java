@@ -1,0 +1,274 @@
+package com.ai.autoconfigure.properties;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * AI 自定义配置属性类
+ * <p>
+ * 绑定前缀: spring.ai.custom
+ * 业务方只需在 application.yml 中配置该前缀下的属性即可启用 AI 能力。
+ * </p>
+ *
+ * @author ai-autoconfigure
+ */
+@ConfigurationProperties(prefix = "spring.ai.custom")
+public class AiCustomProperties {
+
+    /** 总开关，默认 false，设为 true 时自动装配 AI 相关 Bean */
+    private boolean enable = false;
+
+    /** 模型厂商: openai / deepseek / qwen / ollama */
+    private String provider = "openai";
+
+    /** API 密钥（Ollama 本地部署可为空） */
+    private String apiKey;
+
+    /** 模型服务基础地址 */
+    private String baseUrl;
+
+    /** 模型名称 */
+    private String modelName = "gpt-3.5-turbo";
+
+    /** HTTP 超时毫秒数，默认 30000 */
+    private int timeout = 30000;
+
+    /** 连接池最大连接数，默认 10 */
+    private int maxConnect = 10;
+
+    /** 代理配置（可选） */
+    private ProxyProperties proxy = new ProxyProperties();
+
+    /** 流式响应配置 */
+    private StreamProperties stream = new StreamProperties();
+
+    /** Token 数量上限，默认 1024 */
+    private int maxTokens = 1024;
+
+    /** 温度参数，控制随机性，默认 0.7 */
+    private double temperature = 0.7;
+
+    /** 重试配置 */
+    private RetryProperties retry = new RetryProperties();
+
+    /** 是否打印请求日志 */
+    private boolean logRequest = true;
+
+    /** 是否打印响应日志 */
+    private boolean logResponse = false;
+
+    /** 鉴权请求头名称，默认 Authorization（部分网关使用 api-key / x-api-key 等可自定义） */
+    private String authHeader = "Authorization";
+
+    /** 鉴权值前缀，默认 "Bearer "（可配置为空串以直接发送裸 api-key） */
+    private String authValuePrefix = "Bearer ";
+
+    /** 默认会话ID，未显式指定 sessionId 时的会话标识 */
+    private String defaultSessionId = "default";
+
+    /** 全局自定义参数，合并进所有请求体（顶层字段，可透传任意厂商支持参数） */
+    private Map<String, Object> customParams;
+
+    /** 预设消息模板：模板名 -> 模板文本，占位符格式 {paramName} */
+    private Map<String, String> templates = new LinkedHashMap<>();
+
+    /** 思考模式（推理）配置 */
+    private ThinkingProperties thinking = new ThinkingProperties();
+
+    /** 会话历史存储配置 */
+    private HistoryProperties history = new HistoryProperties();
+
+    /** 向量嵌入配置 */
+    private EmbeddingProperties embedding = new EmbeddingProperties();
+
+    /** 多实例配置：实例名 -> 实例属性，未配置的字段继承全局 */
+    private Map<String, AiInstanceProperties> instances = new LinkedHashMap<>();
+
+    // ==================== Getter / Setter ====================
+
+    public boolean isEnable() {
+        return enable;
+    }
+
+    public void setEnable(boolean enable) {
+        this.enable = enable;
+    }
+
+    public String getProvider() {
+        return provider;
+    }
+
+    public void setProvider(String provider) {
+        this.provider = provider;
+    }
+
+    public String getApiKey() {
+        return apiKey;
+    }
+
+    public void setApiKey(String apiKey) {
+        this.apiKey = apiKey;
+    }
+
+    public String getBaseUrl() {
+        return baseUrl;
+    }
+
+    public void setBaseUrl(String baseUrl) {
+        this.baseUrl = baseUrl;
+    }
+
+    public String getModelName() {
+        return modelName;
+    }
+
+    public void setModelName(String modelName) {
+        this.modelName = modelName;
+    }
+
+    public int getTimeout() {
+        return timeout;
+    }
+
+    public void setTimeout(int timeout) {
+        this.timeout = timeout;
+    }
+
+    public int getMaxConnect() {
+        return maxConnect;
+    }
+
+    public void setMaxConnect(int maxConnect) {
+        this.maxConnect = maxConnect;
+    }
+
+    public ProxyProperties getProxy() {
+        return proxy;
+    }
+
+    public void setProxy(ProxyProperties proxy) {
+        this.proxy = proxy;
+    }
+
+    public StreamProperties getStream() {
+        return stream;
+    }
+
+    public void setStream(StreamProperties stream) {
+        this.stream = stream;
+    }
+
+    public int getMaxTokens() {
+        return maxTokens;
+    }
+
+    public void setMaxTokens(int maxTokens) {
+        this.maxTokens = maxTokens;
+    }
+
+    public double getTemperature() {
+        return temperature;
+    }
+
+    public void setTemperature(double temperature) {
+        this.temperature = temperature;
+    }
+
+    public RetryProperties getRetry() {
+        return retry;
+    }
+
+    public void setRetry(RetryProperties retry) {
+        this.retry = retry;
+    }
+
+    public boolean isLogRequest() {
+        return logRequest;
+    }
+
+    public void setLogRequest(boolean logRequest) {
+        this.logRequest = logRequest;
+    }
+
+    public boolean isLogResponse() {
+        return logResponse;
+    }
+
+    public void setLogResponse(boolean logResponse) {
+        this.logResponse = logResponse;
+    }
+
+    public String getAuthHeader() {
+        return authHeader;
+    }
+
+    public void setAuthHeader(String authHeader) {
+        this.authHeader = authHeader;
+    }
+
+    public String getAuthValuePrefix() {
+        return authValuePrefix;
+    }
+
+    public void setAuthValuePrefix(String authValuePrefix) {
+        this.authValuePrefix = authValuePrefix;
+    }
+
+    public String getDefaultSessionId() {
+        return defaultSessionId;
+    }
+
+    public void setDefaultSessionId(String defaultSessionId) {
+        this.defaultSessionId = defaultSessionId;
+    }
+
+    public Map<String, Object> getCustomParams() {
+        return customParams;
+    }
+
+    public void setCustomParams(Map<String, Object> customParams) {
+        this.customParams = customParams;
+    }
+
+    public Map<String, String> getTemplates() {
+        return templates;
+    }
+
+    public void setTemplates(Map<String, String> templates) {
+        this.templates = templates;
+    }
+
+    public ThinkingProperties getThinking() {
+        return thinking;
+    }
+
+    public void setThinking(ThinkingProperties thinking) {
+        this.thinking = thinking;
+    }
+
+    public HistoryProperties getHistory() {
+        return history;
+    }
+
+    public void setHistory(HistoryProperties history) {
+        this.history = history;
+    }
+
+    public EmbeddingProperties getEmbedding() {
+        return embedding;
+    }
+
+    public void setEmbedding(EmbeddingProperties embedding) {
+        this.embedding = embedding;
+    }
+
+    public Map<String, AiInstanceProperties> getInstances() {
+        return instances;
+    }
+
+    public void setInstances(Map<String, AiInstanceProperties> instances) {
+        this.instances = instances;
+    }
+}

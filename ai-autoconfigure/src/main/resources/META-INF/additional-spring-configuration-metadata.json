@@ -1,0 +1,229 @@
+{
+  "properties": [
+    {
+      "name": "spring.ai.custom.enable",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "AI 自动装配总开关，设为 true 时启用 AI 客户端自动装配."
+    },
+    {
+      "name": "spring.ai.custom.provider",
+      "type": "java.lang.String",
+      "defaultValue": "openai",
+      "description": "模型厂商: 内置 openai / deepseek / qwen / ollama；自定义厂商请注册 AiProviderAdapter Bean 后填其 getProviderName 返回值."
+    },
+    {
+      "name": "spring.ai.custom.api-key",
+      "type": "java.lang.String",
+      "description": "API 密钥，openai/deepseek/qwen 必填，ollama 本地部署可不填."
+    },
+    {
+      "name": "spring.ai.custom.base-url",
+      "type": "java.lang.String",
+      "description": "模型服务基础地址，如 https://api.openai.com/v1，ollama 默认 http://localhost:11434."
+    },
+    {
+      "name": "spring.ai.custom.model-name",
+      "type": "java.lang.String",
+      "defaultValue": "gpt-3.5-turbo",
+      "description": "模型名称，如 gpt-3.5-turbo / deepseek-chat / qwen-turbo / llama3."
+    },
+    {
+      "name": "spring.ai.custom.timeout",
+      "type": "java.lang.Integer",
+      "defaultValue": 30000,
+      "description": "HTTP 连接与响应超时毫秒数."
+    },
+    {
+      "name": "spring.ai.custom.max-connect",
+      "type": "java.lang.Integer",
+      "defaultValue": 10,
+      "description": "HTTP 连接池最大连接数."
+    },
+    {
+      "name": "spring.ai.custom.proxy.host",
+      "type": "java.lang.String",
+      "description": "可选代理主机地址."
+    },
+    {
+      "name": "spring.ai.custom.proxy.port",
+      "type": "java.lang.Integer",
+      "description": "可选代理端口."
+    },
+    {
+      "name": "spring.ai.custom.proxy.username",
+      "type": "java.lang.String",
+      "description": "代理认证用户名（可选，配置后自动附加 Basic 认证）."
+    },
+    {
+      "name": "spring.ai.custom.proxy.password",
+      "type": "java.lang.String",
+      "description": "代理认证密码（可选）."
+    },
+    {
+      "name": "spring.ai.custom.stream.enable",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "是否默认启用 SSE 流式响应."
+    },
+    {
+      "name": "spring.ai.custom.max-tokens",
+      "type": "java.lang.Integer",
+      "defaultValue": 1024,
+      "description": "单次回复最大 token 数."
+    },
+    {
+      "name": "spring.ai.custom.temperature",
+      "type": "java.lang.Double",
+      "defaultValue": 0.7,
+      "description": "温度参数，越高越随机，越低越确定."
+    },
+    {
+      "name": "spring.ai.custom.retry.enable",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "是否启用重试，仅对连接类异常重试."
+    },
+    {
+      "name": "spring.ai.custom.retry.max-attempts",
+      "type": "java.lang.Integer",
+      "defaultValue": 3,
+      "description": "最大重试次数."
+    },
+    {
+      "name": "spring.ai.custom.retry.backoff-delay",
+      "type": "java.lang.Integer",
+      "defaultValue": 1000,
+      "description": "重试间隔毫秒数."
+    },
+    {
+      "name": "spring.ai.custom.log-request",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "是否打印请求日志（api-key 自动脱敏）."
+    },
+    {
+      "name": "spring.ai.custom.log-response",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "是否打印响应日志."
+    },
+    {
+      "name": "spring.ai.custom.auth-header",
+      "type": "java.lang.String",
+      "defaultValue": "Authorization",
+      "description": "鉴权请求头名称，部分网关可配置为 api-key / x-api-key 等."
+    },
+    {
+      "name": "spring.ai.custom.auth-value-prefix",
+      "type": "java.lang.String",
+      "defaultValue": "Bearer ",
+      "description": "鉴权值前缀，可配置为空串直接发送裸 api-key."
+    },
+    {
+      "name": "spring.ai.custom.default-session-id",
+      "type": "java.lang.String",
+      "defaultValue": "default",
+      "description": "默认会话ID，未显式指定 sessionId 时使用."
+    },
+    {
+      "name": "spring.ai.custom.custom-params",
+      "type": "java.util.Map<java.lang.String,java.lang.Object>",
+      "description": "全局自定义参数，合并进所有请求体顶层，可透传任意厂商支持的参数."
+    },
+    {
+      "name": "spring.ai.custom.templates",
+      "type": "java.util.Map<java.lang.String,java.lang.String>",
+      "description": "预设消息模板: 模板名 -> 模板文本，占位符格式 {paramName}，通过 chatWithTemplate 按名称调用."
+    },
+    {
+      "name": "spring.ai.custom.thinking.enable",
+      "type": "java.lang.Boolean",
+      "description": "是否启用思考模式(推理)；null 表示不发送思考参数. openai 映射 reasoning_effort，deepseek 映射 thinking:{type}，qwen 映射 enable_thinking，ollama 映射 think."
+    },
+    {
+      "name": "spring.ai.custom.thinking.level",
+      "type": "java.lang.String",
+      "description": "思考强度等级: openai 取 none/minimal/low/medium/high/xhigh；deepseek 取 none/low/high/max；ollama 取模型定义字符串(如 low/medium/high)."
+    },
+    {
+      "name": "spring.ai.custom.history.type",
+      "type": "java.lang.String",
+      "defaultValue": "memory",
+      "description": "会话历史存储类型: memory(内存) / redis(Redis 持久化，需引入 spring-boot-starter-data-redis)."
+    },
+    {
+      "name": "spring.ai.custom.history.ttl",
+      "type": "java.time.Duration",
+      "defaultValue": "7d",
+      "description": "Redis 历史过期时间，如 7d / 24h；设为 0 表示不过期."
+    },
+    {
+      "name": "spring.ai.custom.history.key-prefix",
+      "type": "java.lang.String",
+      "defaultValue": "spring:ai:custom:history:",
+      "description": "Redis key 前缀，实际 key 为前缀 + sessionId."
+    },
+    {
+      "name": "spring.ai.custom.history.max-messages",
+      "type": "java.lang.Integer",
+      "defaultValue": 100,
+      "description": "每会话保留的最大消息条数，超出裁剪最旧消息；0 表示不限制."
+    },
+    {
+      "name": "spring.ai.custom.embedding.enable",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "是否启用向量嵌入能力（还需配置 embedding.model-name）."
+    },
+    {
+      "name": "spring.ai.custom.embedding.model-name",
+      "type": "java.lang.String",
+      "description": "嵌入模型名称，如 text-embedding-3-small / text-embedding-v3 / bge-m3；为空则禁用 embed()."
+    },
+    {
+      "name": "spring.ai.custom.embedding.base-url",
+      "type": "java.lang.String",
+      "description": "嵌入服务基础地址（可选，默认使用全局 base-url）."
+    },
+    {
+      "name": "spring.ai.custom.embedding.api-key",
+      "type": "java.lang.String",
+      "description": "嵌入服务 API 密钥（可选，默认使用全局 api-key）."
+    },
+    {
+      "name": "spring.ai.custom.instances",
+      "type": "java.util.Map<java.lang.String,com.ai.autoconfigure.properties.AiInstanceProperties>",
+      "description": "多实例配置: 实例名 -> 实例属性(provider/api-key/base-url/model-name 等)，未配置字段继承全局；通过 AiClientRegistry 按名称选择客户端."
+    }
+  ],
+  "hints": [
+    {
+      "name": "spring.ai.custom.provider",
+      "values": [
+        { "value": "openai", "description": "OpenAI 及兼容服务" },
+        { "value": "deepseek", "description": "DeepSeek" },
+        { "value": "qwen", "description": "通义千问 DashScope 兼容模式" },
+        { "value": "ollama", "description": "Ollama 本地模型" }
+      ]
+    },
+    {
+      "name": "spring.ai.custom.history.type",
+      "values": [
+        { "value": "memory", "description": "内存实现（默认，重启丢失）" },
+        { "value": "redis", "description": "Redis 持久化（需 spring-boot-starter-data-redis）" }
+      ]
+    },
+    {
+      "name": "spring.ai.custom.thinking.level",
+      "values": [
+        { "value": "low", "description": "低强度思考" },
+        { "value": "medium", "description": "中等强度思考" },
+        { "value": "high", "description": "高强度思考" },
+        { "value": "minimal", "description": "OpenAI: 极简推理" },
+        { "value": "none", "description": "OpenAI: 关闭推理; DeepSeek: 映射为关闭思考模式(thinking disabled)" },
+        { "value": "max", "description": "DeepSeek: 最大思考强度" }
+      ]
+    }
+  ]
+}
