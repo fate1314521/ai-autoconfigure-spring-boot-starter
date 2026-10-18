@@ -53,6 +53,9 @@ spring:
       model-name: gpt-3.5-turbo
       timeout: 30000              # HTTP 超时毫秒
       max-connect: 10             # 连接池最大连接数
+      pool-acquire-timeout: 10000 # 连接池排队获取超时毫秒（池耗尽时快速失败）
+      idle-evict-seconds: 30      # 空闲连接驱逐间隔秒数（应短于防火墙空闲超时）
+      health-timeout: 5000        # 健康探测超时毫秒（远小于业务超时）
       max-tokens: 1024
       temperature: 0.7
       stream:
@@ -146,7 +149,7 @@ spring:
 | provider | 请求参数 | level 取值 | 说明 |
 |---|---|---|---|
 | `openai` | `reasoning_effort` | `none` / `minimal` / `low` / `medium` / `high` / `xhigh` | 仅 o 系列 / gpt-5 等推理模型支持 |
-| `deepseek` | `"thinking": {"type": "enabled"/"disabled"}` 或 `reasoning_effort` | `none` / `low` / `high` / `max` | 默认 enabled；配 `level` 时走 `reasoning_effort`（low/high/max 同时开启思考） |
+| `deepseek` | `"thinking": {"type": "enabled"/"disabled"}` 或 `reasoning_effort` | `high` / `max`（`low`/`medium`/`xhigh` 由服务端兼容映射；`none` 自动映射为关闭思考） | 默认 enabled；配 `level` 时走 `reasoning_effort`（同时开启思考） |
 | `qwen` | `enable_thinking: true/false` | —（可另配 `reasoning_effort`） | qwen3 等混合思考模型必须显式设置；true 需配合流式输出 |
 | `ollama` | `think: true/false/<字符串等级>` | 模型定义（如 `low` / `medium` / `high`，可用 `/api/show` 查询） | 显式 false 关闭思考型模型的默认思考 |
 
@@ -174,6 +177,8 @@ spring:
 ChatRequest request = new ChatRequest("hi");
 request.setExtraParams(Map.of("top_p", 0.9));   // 请求级：仅本次生效
 ```
+
+> 优先级约定：业务方经 `custom-params` / `extraParams` 显式传入的同名参数（含 `reasoning_effort` / `enable_thinking` / `think` 等思考参数）**优先于** `thinking.*` 配置，不会被覆盖。
 
 ## 六、消息模板
 
@@ -213,7 +218,7 @@ spring:
         type: redis                        # memory(默认) / redis
         ttl: 7d                            # 过期时间，0 表示不过期
         key-prefix: "spring:ai:custom:history:"   # Redis key 前缀
-        max-messages: 100                  # 每会话最大消息条数（LTRIM 裁剪）
+        max-messages: 100                  # 每会话最大消息条数（memory/redis 均生效，超出裁剪最旧消息）
 ```
 
 同时需引入（starter 已将 redis 设为 optional，不强制传递）：
@@ -322,7 +327,10 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 | `base-url` | 无 | 服务地址；ollama 缺省 `http://localhost:11434` |
 | `model-name` | `gpt-3.5-turbo` | 模型名称 |
 | `timeout` | `30000` | HTTP 连接/响应超时（毫秒）；响应超时对流式 SSE 指相邻数据包最大间隔，持续输出不会误断 |
-| `max-connect` | `10` | 连接池最大连接数（总连接与单路由相同）；并发超过时排队获取连接，约 10 秒仍无空闲连接则快速失败（而非排队 3 分钟假死） |
+| `max-connect` | `10` | 连接池最大连接数（总连接与单路由相同）；并发超过时排队获取连接 |
+| `pool-acquire-timeout` | `10000` | 连接池排队获取超时（毫秒）；超时快速失败而非按 HttpClient5 默认排队 3 分钟假死 |
+| `idle-evict-seconds` | `30` | 空闲连接驱逐间隔（秒）；应短于部署环境防火墙/代理空闲超时，避免复用失效连接 |
+| `health-timeout` | `5000` | 健康探测超时（毫秒）；须远小于业务 timeout，防止 AI 服务挂起拖垮 `/actuator/health` |
 | `proxy.host` / `proxy.port` | 无 | 可选 HTTP 代理（`username` / `password` 可选，配置后自动附加 Basic 认证） |
 | `stream.enable` | `false` | 默认是否流式 |
 | `max-tokens` | `1024` | 单次回复 token 上限 |
@@ -338,7 +346,7 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 | `custom-params` | 无 | 全局自定义参数（合并进请求体顶层） |
 | `templates` | 无 | 预设消息模板：模板名 -> 模板文本 |
 | `thinking.enable` / `thinking.level` | 无 | 思考模式开关与强度 |
-| `history.type` / `ttl` / `key-prefix` / `max-messages` | memory / 7d / 前缀 / 100 | 会话历史存储 |
+| `history.type` / `ttl` / `key-prefix` / `max-messages` | memory / 7d / 前缀 / 100 | 会话历史存储（max-messages 对 memory/redis 均生效） |
 | `embedding.enable` / `model-name` / `base-url` / `api-key` | true / 无 / 回退全局 | 向量嵌入 |
 | `instances.<name>.*` | 继承全局 | 多实例覆盖项 |
 
@@ -417,7 +425,7 @@ spring:
 - HTTP 200 → `UP`（详情含 provider / baseUrl / model）
 - 其他状态码（如 401 鉴权失败、429 限流）→ `DOWN`（详情含 status）
 - 连接失败 / 超时 → `DOWN`（详情含 error），且**不向外抛异常**（Actuator 约定）
-- 探测使用**独立 5 秒短超时**，AI 服务挂起时不会阻塞整个 `/actuator/health` 端点
+- 探测使用**独立短超时**（`health-timeout` 配置，默认 5 秒），AI 服务挂起时不会阻塞整个 `/actuator/health` 端点
 
 ```json
 {
@@ -475,6 +483,9 @@ spring:
       model-name: gpt-4o                  # 模型名称
       timeout: 30000                      # HTTP 连接/响应超时（毫秒）
       max-connect: 10                     # 连接池最大连接数（总连接与单路由相同）
+      pool-acquire-timeout: 10000          # 连接池排队获取超时毫秒（池耗尽时快速失败）
+      idle-evict-seconds: 30               # 空闲连接驱逐间隔秒数（应短于防火墙空闲超时）
+      health-timeout: 5000                 # 健康探测超时毫秒（须远小于业务 timeout）
 
       # ---- 可选代理（支持 Basic 认证）----
       # proxy:
@@ -515,7 +526,7 @@ spring:
       thinking:
         enable: false                     # true/false/null(不发送任何思考参数，普通模型零影响)
         level: medium                     # openai: none/minimal/low/medium/high/xhigh
-                                          # deepseek: none/low/high/max
+                                          # deepseek: high/max（low/medium/xhigh 服务端兼容映射；none 自动映射为关闭思考）
                                           # ollama: 模型定义字符串（如 low/medium/high）
 
       # ==================== 消息模板 ====================
@@ -528,7 +539,7 @@ spring:
         type: memory                      # memory(默认，重启丢失) / redis(持久化，需引入 spring-boot-starter-data-redis)
         ttl: 7d                           # redis 过期时间（如 7d / 24h；0 表示不过期）
         key-prefix: "spring:ai:custom:history:"   # redis key 前缀 + sessionId
-        max-messages: 100                 # 每会话最大消息条数（超出 LTRIM 裁剪；0 不限制）
+        max-messages: 100                 # 每会话最大消息条数（memory/redis 均生效，超出裁剪最旧消息；0 不限制）
 
       # ==================== 向量嵌入 ====================
       embedding:
@@ -592,4 +603,4 @@ mvnw.cmd clean install
 mvnw.cmd test -pl ai-autoconfigure
 ```
 
-内置 59 个单元测试：覆盖装配开关、多厂商适配器选择、**自定义厂商注册与覆盖**、各厂商官方参数映射（OpenAI 推理模型 max_completion_tokens / DeepSeek thinking / Qwen enable_thinking / Ollama options+think）、多实例 thinking 隔离合并、自定义 Bean 覆盖、启动校验、多实例注册与动态选择、模板渲染、思考/自定义参数透传、文本向量化与相似度检索、健康检查真实探测（UP/DOWN/不可达/路径拼接/鉴权头）、**超时与连接池行为（响应超时快速失败、池耗尽约 10 秒快速失败、连接复用）**、Redis 历史仓库（Mock 验证 RPUSH/LTRIM/EXPIRE），以及基于内置 HTTP Server 模拟的真实通讯链路（同步对话、SSE 流式、异常映射、重试、会话历史持久化）。
+内置 63 个单元测试：覆盖装配开关、多厂商适配器选择、**自定义厂商注册与覆盖**、各厂商官方参数映射（OpenAI 推理模型 max_completion_tokens / DeepSeek thinking+none 映射 / Qwen enable_thinking 流式约束 / Ollama options+think）、多实例 thinking 隔离合并、自定义 Bean 覆盖、启动校验、多实例注册与动态选择、模板渲染、思考/自定义参数透传（业务方显式传入优先于配置）、文本向量化与相似度检索、健康检查真实探测（UP/DOWN/不可达/路径拼接/鉴权头）、**超时与连接池行为（响应超时快速失败、池耗尽排队超时快速失败、连接复用）**、内存与 Redis 历史仓库（max-messages 裁剪）、Redis 历史仓库（Mock 验证 RPUSH/LTRIM/EXPIRE），以及基于内置 HTTP Server 模拟的真实通讯链路（同步对话、SSE 流式、异常映射、重试、会话历史持久化）。

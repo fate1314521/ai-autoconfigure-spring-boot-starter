@@ -38,6 +38,15 @@ public class AiCustomProperties {
     /** 连接池最大连接数，默认 10 */
     private int maxConnect = 10;
 
+    /** 从连接池获取连接的排队超时毫秒数，默认 10000；并发超过 max-connect 时排队等待上限 */
+    private int poolAcquireTimeout = 10000;
+
+    /** 空闲连接驱逐间隔秒数，默认 30；短于防火墙/代理空闲超时可避免复用失效连接 */
+    private int idleEvictSeconds = 30;
+
+    /** 健康探测超时毫秒数，默认 5000；须远小于业务超时，防止 /actuator/health 被 AI 服务挂起拖垮 */
+    private int healthTimeout = 5000;
+
     /** 代理配置（可选） */
     private ProxyProperties proxy = new ProxyProperties();
 
@@ -142,6 +151,30 @@ public class AiCustomProperties {
 
     public void setMaxConnect(int maxConnect) {
         this.maxConnect = maxConnect;
+    }
+
+    public int getPoolAcquireTimeout() {
+        return poolAcquireTimeout;
+    }
+
+    public void setPoolAcquireTimeout(int poolAcquireTimeout) {
+        this.poolAcquireTimeout = poolAcquireTimeout;
+    }
+
+    public int getIdleEvictSeconds() {
+        return idleEvictSeconds;
+    }
+
+    public void setIdleEvictSeconds(int idleEvictSeconds) {
+        this.idleEvictSeconds = idleEvictSeconds;
+    }
+
+    public int getHealthTimeout() {
+        return healthTimeout;
+    }
+
+    public void setHealthTimeout(int healthTimeout) {
+        this.healthTimeout = healthTimeout;
     }
 
     public ProxyProperties getProxy() {

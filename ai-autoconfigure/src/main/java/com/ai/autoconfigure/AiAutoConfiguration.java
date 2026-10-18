@@ -90,9 +90,6 @@ public class AiAutoConfiguration {
         return registry;
     }
 
-    /** 连接池获取超时（毫秒）：并发超过 max-connect 时排队等待上限，超时快速失败而非长时间假死 */
-    private static final long CONNECTION_REQUEST_TIMEOUT_MILLIS = 10000;
-
     /**
      * 创建 HTTP 客户端：连接池（max-connect）、超时（timeout）、可选代理（支持用户名密码认证）。
      * 主客户端与全部多实例共享该客户端（超时/代理在请求级配置，互不影响）。
@@ -101,7 +98,7 @@ public class AiAutoConfiguration {
      * <ul>
      *     <li>connectTimeout：建立 TCP 连接超时（timeout）；</li>
      *     <li>responseTimeout：等待响应/相邻数据包的超时（timeout，流式下为两段数据最大间隔）；</li>
-     *     <li>connectionRequestTimeout：从连接池获取连接的排队超时（10 秒固定，
+     *     <li>connectionRequestTimeout：从连接池获取连接的排队超时（pool-acquire-timeout，
      *         防止池耗尽时按 HttpClient5 默认排队 3 分钟导致请求假死）。</li>
      * </ul>
      */
@@ -115,11 +112,11 @@ public class AiAutoConfiguration {
         RequestConfig.Builder configBuilder = RequestConfig.custom()
                 .setConnectTimeout(Timeout.ofMilliseconds(properties.getTimeout()))
                 .setResponseTimeout(Timeout.ofMilliseconds(properties.getTimeout()))
-                .setConnectionRequestTimeout(Timeout.ofMilliseconds(CONNECTION_REQUEST_TIMEOUT_MILLIS));
+                .setConnectionRequestTimeout(Timeout.ofMilliseconds(properties.getPoolAcquireTimeout()));
         HttpClientBuilder clientBuilder = HttpClients.custom()
                 .setConnectionManager(connectionManager)
                 .evictExpiredConnections()
-                .evictIdleConnections(Timeout.ofSeconds(30));
+                .evictIdleConnections(Timeout.ofSeconds(properties.getIdleEvictSeconds()));
 
         if (properties.getProxy() != null
                 && properties.getProxy().getHost() != null && !properties.getProxy().getHost().isEmpty()

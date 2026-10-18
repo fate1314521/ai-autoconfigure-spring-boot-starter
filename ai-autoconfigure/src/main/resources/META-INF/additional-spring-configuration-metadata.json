@@ -41,6 +41,24 @@
       "description": "HTTP 连接池最大连接数."
     },
     {
+      "name": "spring.ai.custom.pool-acquire-timeout",
+      "type": "java.lang.Integer",
+      "defaultValue": 10000,
+      "description": "从连接池获取连接的排队超时毫秒数；并发超过 max-connect 时排队等待上限，超时快速失败."
+    },
+    {
+      "name": "spring.ai.custom.idle-evict-seconds",
+      "type": "java.lang.Integer",
+      "defaultValue": 30,
+      "description": "空闲连接驱逐间隔秒数；应短于部署环境防火墙/代理的空闲超时，避免复用失效连接."
+    },
+    {
+      "name": "spring.ai.custom.health-timeout",
+      "type": "java.lang.Integer",
+      "defaultValue": 5000,
+      "description": "健康探测超时毫秒数；须远小于业务 timeout，防止 AI 服务挂起拖垮 /actuator/health."
+    },
+    {
       "name": "spring.ai.custom.proxy.host",
       "type": "java.lang.String",
       "description": "可选代理主机地址."

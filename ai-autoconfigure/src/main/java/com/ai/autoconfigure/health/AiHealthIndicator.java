@@ -27,7 +27,7 @@ import java.util.Map;
  *     <li>HTTP 200 → UP（携带 provider / baseUrl / model 详情）；</li>
  *     <li>其他状态码 → DOWN（携带 status，如 api-key 失效返回 401）；</li>
  *     <li>连接失败/超时 → DOWN（携带 error）；</li>
- *     <li>探测使用独立的短超时（默认 5 秒），避免 AI 服务挂起时阻塞整个 /actuator/health；</li>
+ *     <li>探测使用独立的短超时（health-timeout，默认 5 秒），避免 AI 服务挂起时阻塞整个 /actuator/health；</li>
  *     <li>任何异常都不向外抛出（Actuator 约定：health() 返回 DOWN 而非抛异常）。</li>
  * </ul>
  * </p>
@@ -37,9 +37,6 @@ import java.util.Map;
 public class AiHealthIndicator implements HealthIndicator {
 
     private static final Logger log = LoggerFactory.getLogger(AiHealthIndicator.class);
-
-    /** 健康探测独立超时（毫秒）：必须远小于业务超时，防止拖垮 /actuator/health */
-    private static final long HEALTH_CHECK_TIMEOUT_MILLIS = 5000;
 
     private final AiProviderAdapter adapter;
     private final AiCustomProperties properties;
@@ -59,12 +56,13 @@ public class AiHealthIndicator implements HealthIndicator {
             HttpGet httpGet = new HttpGet(checkUrl);
             Map<String, String> headers = adapter.buildHeaders(properties);
             headers.forEach(httpGet::setHeader);
-            // 探测级短超时（连接/响应/连接池排队均 5 秒，覆盖全局配置）：
-            // AI 服务挂起或连接池耗尽时 5 秒内返回 DOWN 而不是长时间阻塞 /actuator/health
+            // 探测级短超时（health-timeout 配置，默认 5 秒；连接/响应/连接池排队均覆盖全局配置）：
+            // AI 服务挂起或连接池耗尽时按配置时限返回 DOWN，而不是长时间阻塞 /actuator/health
+            long healthTimeout = properties.getHealthTimeout();
             httpGet.setConfig(RequestConfig.custom()
-                    .setConnectTimeout(Timeout.ofMilliseconds(HEALTH_CHECK_TIMEOUT_MILLIS))
-                    .setResponseTimeout(Timeout.ofMilliseconds(HEALTH_CHECK_TIMEOUT_MILLIS))
-                    .setConnectionRequestTimeout(Timeout.ofMilliseconds(HEALTH_CHECK_TIMEOUT_MILLIS))
+                    .setConnectTimeout(Timeout.ofMilliseconds(healthTimeout))
+                    .setResponseTimeout(Timeout.ofMilliseconds(healthTimeout))
+                    .setConnectionRequestTimeout(Timeout.ofMilliseconds(healthTimeout))
                     .build());
 
             try (CloseableHttpResponse response = httpClient.execute(httpGet)) {

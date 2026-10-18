@@ -70,9 +70,6 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     /** 嵌入能力未启用时的错误码 */
     private static final String EMBEDDING_DISABLED = "AI_EMBEDDING_DISABLED";
 
-    /** 连接池获取超时（毫秒）：并发超过 max-connect 时排队等待上限，超时快速失败而非按默认 3 分钟假死 */
-    private static final long CONNECTION_REQUEST_TIMEOUT_MILLIS = 10000;
-
     private final AiProviderAdapter adapter;
     private final AiEmbeddingAdapter embeddingAdapter;
     private final AiCustomProperties properties;
@@ -372,9 +369,10 @@ public class DefaultAiClient implements AiClient, InitializingBean {
      * <ul>
      *     <li>connectTimeout：建立 TCP 连接超时（timeout 配置）；</li>
      *     <li>responseTimeout：等待响应超时（timeout 配置；流式下为相邻数据包最大间隔，持续输出不会误断）；</li>
-     *     <li>connectionRequestTimeout：从连接池获取连接的排队超时（固定 10 秒）——
-     *         必须在请求级显式设置，否则并发超过 max-connect 池耗尽时按 HttpClient5 默认排队
-     *         3 分钟才失败，生产上表现为请求假死（请求级存在 config 时客户端默认值的回退不可靠）。</li>
+     *     <li>connectionRequestTimeout：从连接池获取连接的排队超时（pool-acquire-timeout，
+     *         默认 10 秒）——必须在请求级显式设置，否则并发超过 max-connect 池耗尽时
+     *         按 HttpClient5 默认排队 3 分钟才失败，生产上表现为请求假死
+     *         （请求级存在 config 时客户端默认值的回退不可靠）。</li>
      * </ul>
      * </p>
      */
@@ -383,7 +381,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                 org.apache.hc.client5.http.config.RequestConfig.custom()
                         .setConnectTimeout(Timeout.ofMilliseconds(properties.getTimeout()))
                         .setResponseTimeout(Timeout.ofMilliseconds(properties.getTimeout()))
-                        .setConnectionRequestTimeout(Timeout.ofMilliseconds(CONNECTION_REQUEST_TIMEOUT_MILLIS));
+                        .setConnectionRequestTimeout(Timeout.ofMilliseconds(properties.getPoolAcquireTimeout()));
         if (properties.getProxy() != null
                 && properties.getProxy().getHost() != null && properties.getProxy().getPort() != null) {
             config.setProxy(new org.apache.hc.core5.http.HttpHost(
