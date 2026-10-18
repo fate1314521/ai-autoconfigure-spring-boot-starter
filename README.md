@@ -415,7 +415,7 @@ spring:
 | `AiRequestInterceptor` | 无 | 实现 `beforeRequest` / `afterResponse` 并注册 Bean |
 | `AiClient` | DefaultAiClient | 注册自定义 Bean 覆盖 |
 | `AiEmbeddingAdapter` | OpenAI 兼容 / Ollama | 注册自定义 Bean 覆盖 |
-| 熔断（可选） | 预留 | 引入 resilience4j 并在自定义 AiClient 中装饰调用 |
+| 熔断（可选） | `circuit-breaker.*` | Resilience4j 熔断（需 classpath 存在 resilience4j，已声明为 optional 依赖）：网络类连续失败达到 `failure-rate-threshold` 后熔断打开，后续请求快速失败防雪崩；仅统计网络类异常，业务错误不计入；与重试叠加时熔断在外层（打开时不重试） |
 
 ## 十四、健康检查
 
@@ -603,4 +603,4 @@ mvnw.cmd clean install
 mvnw.cmd test -pl ai-autoconfigure
 ```
 
-内置 63 个单元测试：覆盖装配开关、多厂商适配器选择、**自定义厂商注册与覆盖**、各厂商官方参数映射（OpenAI 推理模型 max_completion_tokens / DeepSeek thinking+none 映射 / Qwen enable_thinking 流式约束 / Ollama options+think）、多实例 thinking 隔离合并、自定义 Bean 覆盖、启动校验、多实例注册与动态选择、模板渲染、思考/自定义参数透传（业务方显式传入优先于配置）、文本向量化与相似度检索、健康检查真实探测（UP/DOWN/不可达/路径拼接/鉴权头）、**超时与连接池行为（响应超时快速失败、池耗尽排队超时快速失败、连接复用）**、内存与 Redis 历史仓库（max-messages 裁剪）、Redis 历史仓库（Mock 验证 RPUSH/LTRIM/EXPIRE），以及基于内置 HTTP Server 模拟的真实通讯链路（同步对话、SSE 流式、异常映射、重试、会话历史持久化）。
+内置 66 个单元测试：覆盖装配开关、多厂商适配器选择、**自定义厂商注册与覆盖**、各厂商官方参数映射（OpenAI 推理模型 max_completion_tokens / DeepSeek thinking+none 映射 / Qwen enable_thinking 流式约束 / Ollama options+think）、多实例 thinking 隔离合并、自定义 Bean 覆盖、启动校验、多实例注册与动态选择、模板渲染、思考/自定义参数透传（业务方显式传入优先于配置）、文本向量化与相似度检索、健康检查真实探测（UP/DOWN/不可达/路径拼接/鉴权头）、**超时与连接池行为（响应超时快速失败、池耗尽排队超时快速失败、连接复用）**、内存与 Redis 历史仓库（max-messages 裁剪）、Redis 历史仓库（Mock 验证 RPUSH/LTRIM/EXPIRE），以及基于内置 HTTP Server 模拟的真实通讯链路（同步对话、SSE 流式、异常映射、重试、会话历史持久化）。

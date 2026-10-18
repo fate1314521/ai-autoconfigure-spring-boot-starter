@@ -53,6 +53,42 @@
       "description": "空闲连接驱逐间隔秒数；应短于部署环境防火墙/代理的空闲超时，避免复用失效连接."
     },
     {
+      "name": "spring.ai.custom.circuit-breaker.enable",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "是否启用 Resilience4j 熔断（可选功能）: AI 服务连续失败达到阈值后熔断打开，后续请求快速失败防止雪崩；需 classpath 存在 resilience4j 依赖."
+    },
+    {
+      "name": "spring.ai.custom.circuit-breaker.failure-rate-threshold",
+      "type": "java.lang.Integer",
+      "defaultValue": 50,
+      "description": "熔断失败率阈值百分比(1~100)，窗口内网络类失败率超过该值时熔断打开."
+    },
+    {
+      "name": "spring.ai.custom.circuit-breaker.sliding-window-size",
+      "type": "java.lang.Integer",
+      "defaultValue": 10,
+      "description": "失败率统计的滑动窗口大小(按调用次数)."
+    },
+    {
+      "name": "spring.ai.custom.circuit-breaker.minimum-number-of-calls",
+      "type": "java.lang.Integer",
+      "defaultValue": 5,
+      "description": "触发熔断判定的最小调用次数，窗口内调用不足时不判定."
+    },
+    {
+      "name": "spring.ai.custom.circuit-breaker.wait-duration-in-open-state",
+      "type": "java.lang.Long",
+      "defaultValue": 30000,
+      "description": "熔断打开状态持续时间毫秒，超时后进入半开状态放行试探请求."
+    },
+    {
+      "name": "spring.ai.custom.circuit-breaker.permitted-number-of-calls-in-half-open-state",
+      "type": "java.lang.Integer",
+      "defaultValue": 3,
+      "description": "半开状态允许的试探调用次数，全部成功则关闭熔断器."
+    },
+    {
       "name": "spring.ai.custom.health-timeout",
       "type": "java.lang.Integer",
       "defaultValue": 5000,

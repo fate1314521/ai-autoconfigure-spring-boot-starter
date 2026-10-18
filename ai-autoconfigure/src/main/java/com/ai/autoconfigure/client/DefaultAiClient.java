@@ -11,6 +11,7 @@ import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.model.ChatResponse;
 import com.ai.autoconfigure.properties.AiCustomProperties;
+import com.ai.autoconfigure.properties.CircuitBreakerProperties;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
 import com.ai.autoconfigure.template.AiPromptTemplate;
 import com.ai.autoconfigure.util.AiLogUtils;
@@ -41,6 +42,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import org.springframework.util.ClassUtils;
 
 /**
  * AI 客户端默认实现
@@ -70,6 +74,9 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     /** 嵌入能力未启用时的错误码 */
     private static final String EMBEDDING_DISABLED = "AI_EMBEDDING_DISABLED";
 
+    /** Resilience4j 熔断器类名（optional 依赖存在性探测） */
+    private static final String CIRCUIT_BREAKER_CLASS = "io.github.resilience4j.circuitbreaker.CircuitBreaker";
+
     private final AiProviderAdapter adapter;
     private final AiEmbeddingAdapter embeddingAdapter;
     private final AiCustomProperties properties;
@@ -83,6 +90,13 @@ public class DefaultAiClient implements AiClient, InitializingBean {
 
     /** 重试模板，未启用重试时为 null */
     private final RetryTemplate retryTemplate;
+
+    /**
+     * 熔断装饰函数（可选）：包裹调用 Supplier，熔断打开时快速失败。
+     * 未启用熔断时为恒等函数；resilience4j 依赖隔离在 {@link AiResilience4jCircuitBreaker}，
+     * 业务方不引入该依赖时本类不引用其任何类，主流程零影响。
+     */
+    private final Function<Supplier<ChatResponse>, ChatResponse> circuitBreakerDecorator;
 
     public DefaultAiClient(AiProviderAdapter adapter,
                            AiEmbeddingAdapter embeddingAdapter,
@@ -99,6 +113,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         this.interceptors = interceptors != null ? interceptors : Collections.emptyList();
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
         this.retryTemplate = buildRetryTemplate(properties);
+        this.circuitBreakerDecorator = buildCircuitBreakerDecorator(properties);
     }
 
     // ==================== 对话 API ====================
@@ -264,7 +279,10 @@ public class DefaultAiClient implements AiClient, InitializingBean {
 
     @Override
     public void clearHistory(String sessionId) {
-        historyRepository.clear(resolveSessionId(sessionId));
+        String resolved = resolveSessionId(sessionId);
+        historyRepository.clear(resolved);
+        // 同步移除会话登记，防止长期运行（如每请求随机会话ID）时集合无界增长
+        knownSessions.remove(resolved);
     }
 
     @Override
@@ -281,6 +299,10 @@ public class DefaultAiClient implements AiClient, InitializingBean {
      * 请求前置处理：拦截器回调、加载历史、记录会话ID、打印请求日志（受 log-request 开关控制）
      */
     private void prepareRequest(ChatRequest request) {
+        // 请求前置校验: prompt 必填，空请求直接快速失败，避免无意义的网络调用
+        if (request == null || request.getPrompt() == null || request.getPrompt().trim().isEmpty()) {
+            throw new AiException("AI_INVALID_REQUEST", "prompt 不能为空");
+        }
         if (interceptors != null) {
             for (AiRequestInterceptor interceptor : interceptors) {
                 interceptor.beforeRequest(request);
@@ -298,13 +320,19 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     }
 
     /**
-     * 带重试的执行入口：仅对 AiConnectException（网络类异常）重试，业务错误不重试
+     * 带重试与熔断的执行入口：
+     * 熔断在最外层（打开时直接快速失败，不进入重试，防止雪崩时请求堆积）；
+     * 重试在内层，仅对 AiConnectException（网络类异常）重试，业务错误不重试。
+     * 熔断失败计数同样只统计网络类异常（重试整体失败计 1 次）。
      */
     private ChatResponse executeWithRetry(ChatRequest request) {
-        if (retryTemplate == null) {
-            return doChat(request);
-        }
-        return retryTemplate.execute(context -> doChat(request));
+        Supplier<ChatResponse> call = () -> {
+            if (retryTemplate == null) {
+                return doChat(request);
+            }
+            return retryTemplate.execute(context -> doChat(request));
+        };
+        return circuitBreakerDecorator.apply(call);
     }
 
     /**
@@ -463,6 +491,23 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     }
 
     /**
+     * 构建熔断装饰函数：
+     * 未启用返回恒等函数；启用但 classpath 缺失 resilience4j 时启动快速失败；
+     * 启用且依赖存在时委托 {@link AiResilience4jCircuitBreaker} 创建（依赖隔离在该类内）。
+     */
+    private Function<Supplier<ChatResponse>, ChatResponse> buildCircuitBreakerDecorator(AiCustomProperties props) {
+        if (props.getCircuitBreaker() == null || !props.getCircuitBreaker().isEnable()) {
+            return Supplier::get;
+        }
+        if (!ClassUtils.isPresent(CIRCUIT_BREAKER_CLASS, DefaultAiClient.class.getClassLoader())) {
+            throw new IllegalStateException("[spring.ai.custom] 配置校验失败: circuit-breaker.enable=true "
+                    + "但 classpath 缺失 resilience4j 依赖，请引入 io.github.resilience4j:"
+                    + "resilience4j-spring-boot2（Spring Boot 2.x）或 resilience4j-spring-boot3（Spring Boot 3.x）");
+        }
+        return AiResilience4jCircuitBreaker.create(props);
+    }
+
+    /**
      * 根据配置构建重试模板：只重试 AiConnectException，固定间隔退避
      */
     private RetryTemplate buildRetryTemplate(AiCustomProperties props) {
@@ -517,6 +562,18 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                 && properties.getRetry().getMaxAttempts() < 1) {
             throw new IllegalStateException("[spring.ai.custom] 配置校验失败: retry.max-attempts 必须 >= 1");
         }
+        if (properties.getCircuitBreaker() != null && properties.getCircuitBreaker().isEnable()) {
+            CircuitBreakerProperties cb = properties.getCircuitBreaker();
+            if (cb.getFailureRateThreshold() < 1 || cb.getFailureRateThreshold() > 100) {
+                throw new IllegalStateException("[spring.ai.custom] 配置校验失败: "
+                        + "circuit-breaker.failure-rate-threshold 取值范围 1~100，当前: " + cb.getFailureRateThreshold());
+            }
+            validateRange("circuit-breaker.sliding-window-size", cb.getSlidingWindowSize(), 1);
+            validateRange("circuit-breaker.minimum-number-of-calls", cb.getMinimumNumberOfCalls(), 1);
+            validateRange("circuit-breaker.permitted-number-of-calls-in-half-open-state",
+                    cb.getPermittedNumberOfCallsInHalfOpenState(), 1);
+            validateRange("circuit-breaker.wait-duration-in-open-state", cb.getWaitDurationInOpenState(), 1);
+        }
         if (embeddingAdapter != null) {
             log.info("[AI] 向量嵌入已启用: embedding-model={}, endpoint={}",
                     properties.getEmbedding().getModelName(), embeddingAdapter.buildEndpoint(properties));
@@ -528,7 +585,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     /**
      * 校验整型配置项必须 >= min
      */
-    private void validateRange(String name, int value, int min) {
+    private void validateRange(String name, long value, long min) {
         if (value < min) {
             throw new IllegalStateException("[spring.ai.custom] 配置校验失败: " + name + " 必须 >= " + min + "，当前: " + value);
         }

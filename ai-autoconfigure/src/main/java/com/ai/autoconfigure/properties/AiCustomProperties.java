@@ -62,6 +62,9 @@ public class AiCustomProperties {
     /** 重试配置 */
     private RetryProperties retry = new RetryProperties();
 
+    /** 熔断配置（Resilience4j，可选功能，默认关闭） */
+    private CircuitBreakerProperties circuitBreaker = new CircuitBreakerProperties();
+
     /** 是否打印请求日志 */
     private boolean logRequest = true;
 
@@ -215,6 +218,14 @@ public class AiCustomProperties {
 
     public void setRetry(RetryProperties retry) {
         this.retry = retry;
+    }
+
+    public CircuitBreakerProperties getCircuitBreaker() {
+        return circuitBreaker;
+    }
+
+    public void setCircuitBreaker(CircuitBreakerProperties circuitBreaker) {
+        this.circuitBreaker = circuitBreaker;
     }
 
     public boolean isLogRequest() {

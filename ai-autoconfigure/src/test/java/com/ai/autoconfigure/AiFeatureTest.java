@@ -9,6 +9,7 @@ import com.ai.autoconfigure.client.AiClientRegistry;
 import com.ai.autoconfigure.client.DefaultAiClient;
 import com.ai.autoconfigure.exception.AiException;
 import com.ai.autoconfigure.model.AiMessage;
+import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 import com.ai.autoconfigure.properties.RetryProperties;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
@@ -356,6 +357,94 @@ class AiFeatureTest {
 
         assertThatThrownBy(() -> client.embed("hello")).isInstanceOf(AiException.class);
         assertThat(calls.get()).isEqualTo(3);
+    }
+
+    @Test
+    void chat_blankPrompt_shouldFailFastWithoutHttpCall() {
+        // 健壮性: 空 prompt 请求前置快速失败，不发起无意义的网络调用
+        CloseableHttpClient client = new CloseableHttpClient() {
+            @Override
+            protected CloseableHttpResponse doExecute(HttpHost target, ClassicHttpRequest request, HttpContext context) {
+                throw new AssertionError("空 prompt 不应发起 HTTP 请求");
+            }
+
+            @Override
+            public void close(CloseMode closeMode) {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        AiCustomProperties props = new AiCustomProperties();
+        props.setBaseUrl("https://api.openai.com/v1");
+        props.setApiKey("sk-test");
+        DefaultAiClient ai = new DefaultAiClient(new OpenAiAdapter(), null,
+                props, client, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper());
+
+        assertThatThrownBy(() -> ai.chat(" ")).isInstanceOf(AiException.class)
+                .hasMessageContaining("AI_INVALID_REQUEST");
+        assertThatThrownBy(() -> ai.chat((ChatRequest) null)).isInstanceOf(AiException.class);
+    }
+
+    @Test
+    void circuitBreaker_openAfterFailures_shouldFailFast() {
+        // 熔断: 连续网络失败达到阈值后打开，后续请求快速失败不再发起 HTTP（防止雪崩）
+        AtomicInteger calls = new AtomicInteger();
+        CloseableHttpClient failingClient = new CloseableHttpClient() {
+            @Override
+            protected CloseableHttpResponse doExecute(HttpHost target, ClassicHttpRequest request, HttpContext context) {
+                calls.incrementAndGet();
+                throw new RuntimeException("connection refused");
+            }
+
+            @Override
+            public void close(CloseMode closeMode) {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        AiCustomProperties props = new AiCustomProperties();
+        props.setBaseUrl("https://api.openai.com/v1");
+        props.setApiKey("sk-test");
+        // 窗口 2 次、最小判定 2 次、阈值 50%: 两次失败后失败率 100% 触发熔断
+        props.getCircuitBreaker().setEnable(true);
+        props.getCircuitBreaker().setSlidingWindowSize(2);
+        props.getCircuitBreaker().setMinimumNumberOfCalls(2);
+        props.getCircuitBreaker().setFailureRateThreshold(50);
+        DefaultAiClient ai = new DefaultAiClient(new OpenAiAdapter(), null,
+                props, failingClient, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper());
+
+        // 前两次真实调用失败（网络异常）
+        assertThatThrownBy(() -> ai.chat("hi")).isInstanceOf(AiException.class);
+        assertThatThrownBy(() -> ai.chat("hi")).isInstanceOf(AiException.class);
+        assertThat(calls.get()).isEqualTo(2);
+        // 第三次: 熔断打开，快速失败且不再发起 HTTP
+        assertThatThrownBy(() -> ai.chat("hi")).isInstanceOf(AiException.class)
+                .hasMessageContaining("AI_CIRCUIT_BREAKER_OPEN");
+        assertThat(calls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void parseEmbeddings_outOfOrderIndex_shouldSortByIndex() {
+        // 健壮性: 兼容服务可能乱序返回 data，按 index 重排避免文档与向量错配
+        String json = "{\"data\":["
+                + "{\"index\":2,\"embedding\":[0.3,0,0]},"
+                + "{\"index\":0,\"embedding\":[0.1,0,0]},"
+                + "{\"index\":1,\"embedding\":[0.2,0,0]}]}";
+        List<float[]> vectors = new OpenAiEmbeddingAdapter().parseEmbeddings(json);
+        assertThat(vectors).hasSize(3);
+        assertThat(vectors.get(0)[0]).isEqualTo(0.1f);
+        assertThat(vectors.get(1)[0]).isEqualTo(0.2f);
+        assertThat(vectors.get(2)[0]).isEqualTo(0.3f);
+
+        // 无 index 字段时保持原始顺序（兼容非标准实现）
+        String plain = "{\"data\":[{\"embedding\":[0.9,0,0]},{\"embedding\":[0.8,0,0]}]}";
+        List<float[]> unindexed = new OpenAiEmbeddingAdapter().parseEmbeddings(plain);
+        assertThat(unindexed.get(0)[0]).isEqualTo(0.9f);
+        assertThat(unindexed.get(1)[0]).isEqualTo(0.8f);
     }
 
     /**

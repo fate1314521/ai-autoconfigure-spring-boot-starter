@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * OpenAI 兼容嵌入适配器
@@ -66,8 +67,23 @@ public class OpenAiEmbeddingAdapter implements AiEmbeddingAdapter {
             JsonNode root = objectMapper.readTree(responseBody);
             JsonNode data = root.path("data");
             if (data.isArray()) {
+                // 防御性排序: OpenAI 协议 data[].index 标识输入顺序，
+                // 部分兼容服务可能乱序返回，按 index 重排避免文档与向量错配；
+                // 无 index 字段时保持响应原始顺序
+                Map<Integer, float[]> indexed = new TreeMap<>();
+                boolean allIndexed = data.size() > 0;
                 for (JsonNode item : data) {
-                    result.add(toFloatArray(item.path("embedding")));
+                    JsonNode index = item.path("index");
+                    float[] embedding = toFloatArray(item.path("embedding"));
+                    if (index.isNumber()) {
+                        indexed.put(index.asInt(), embedding);
+                    } else {
+                        allIndexed = false;
+                        result.add(embedding);
+                    }
+                }
+                if (allIndexed) {
+                    result.addAll(indexed.values());
                 }
             }
         } catch (Exception e) {
