@@ -276,6 +276,7 @@
         { "value": "high", "description": "高强度思考" },
         { "value": "minimal", "description": "OpenAI: 极简推理" },
         { "value": "none", "description": "OpenAI: 关闭推理; DeepSeek: 映射为关闭思考模式(thinking disabled)" },
+        { "value": "xhigh", "description": "OpenAI: 极高强度推理" },
         { "value": "max", "description": "DeepSeek: 最大思考强度" }
       ]
     }
