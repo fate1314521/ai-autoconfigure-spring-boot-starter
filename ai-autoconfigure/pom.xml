@@ -58,10 +58,10 @@
             <optional>true</optional>
         </dependency>
 
-        <!-- Optional: Resilience4j Circuit Breaker -->
+        <!-- Optional: Resilience4j Circuit Breaker (artifactId 随 Boot 版本 profile 切换) -->
         <dependency>
             <groupId>io.github.resilience4j</groupId>
-            <artifactId>resilience4j-spring-boot2</artifactId>
+            <artifactId>${resilience4j.artifactId}</artifactId>
             <optional>true</optional>
         </dependency>
 

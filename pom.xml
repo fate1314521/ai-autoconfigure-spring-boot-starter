@@ -26,6 +26,8 @@
         <spring-boot.version>2.7.18</spring-boot.version>
         <httpclient5.version>5.2.3</httpclient5.version>
         <resilience4j.version>1.7.1</resilience4j.version>
+        <!-- 熔断依赖坐标随 Boot 版本切换: Boot2 默认 spring-boot2 版, Boot3 profile 覆盖为 spring-boot3 版 -->
+        <resilience4j.artifactId>resilience4j-spring-boot2</resilience4j.artifactId>
     </properties>
 
     <dependencyManagement>
@@ -45,18 +47,11 @@
                 <version>${httpclient5.version}</version>
             </dependency>
 
-            <!-- Resilience4j for optional circuit breaker -->
+            <!-- Resilience4j for optional circuit breaker (artifactId 随 profile 切换) -->
             <dependency>
                 <groupId>io.github.resilience4j</groupId>
-                <artifactId>resilience4j-spring-boot2</artifactId>
+                <artifactId>${resilience4j.artifactId}</artifactId>
                 <version>${resilience4j.version}</version>
-                <optional>true</optional>
-            </dependency>
-            <dependency>
-                <groupId>io.github.resilience4j</groupId>
-                <artifactId>resilience4j-circuitbreaker</artifactId>
-                <version>${resilience4j.version}</version>
-                <optional>true</optional>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -103,17 +98,9 @@
                 <maven.compiler.source>17</maven.compiler.source>
                 <maven.compiler.target>17</maven.compiler.target>
                 <resilience4j.version>2.2.0</resilience4j.version>
+                <!-- Boot3 下切换为 spring-boot3 适配版 -->
+                <resilience4j.artifactId>resilience4j-spring-boot3</resilience4j.artifactId>
             </properties>
-            <dependencyManagement>
-                <dependencies>
-                    <dependency>
-                        <groupId>io.github.resilience4j</groupId>
-                        <artifactId>resilience4j-spring-boot3</artifactId>
-                        <version>${resilience4j.version}</version>
-                        <optional>true</optional>
-                    </dependency>
-                </dependencies>
-            </dependencyManagement>
         </profile>
     </profiles>
 </project>

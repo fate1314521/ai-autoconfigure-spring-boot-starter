@@ -49,10 +49,10 @@
             <optional>true</optional>
         </dependency>
 
-        <!-- 可选：Resilience4j 熔断 -->
+        <!-- 可选：Resilience4j 熔断（artifactId 随 Boot 版本 profile 切换） -->
         <dependency>
             <groupId>io.github.resilience4j</groupId>
-            <artifactId>resilience4j-spring-boot2</artifactId>
+            <artifactId>${resilience4j.artifactId}</artifactId>
             <optional>true</optional>
         </dependency>
     </dependencies>
