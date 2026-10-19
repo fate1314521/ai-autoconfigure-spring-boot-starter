@@ -10,11 +10,16 @@ import com.ai.autoconfigure.interceptor.AiRequestInterceptor;
 import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.model.ChatResponse;
+import com.ai.autoconfigure.model.MessageRole;
+import com.ai.autoconfigure.model.StreamEvent;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 import com.ai.autoconfigure.properties.CircuitBreakerProperties;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
-import com.ai.autoconfigure.template.AiPromptTemplate;
+import com.ai.autoconfigure.security.AiSecurityService;
+import com.ai.autoconfigure.template.AiPromptTemplateRegistry;
+import com.ai.autoconfigure.template.PromptTemplate;
 import com.ai.autoconfigure.util.AiLogUtils;
+import com.ai.autoconfigure.util.AiTokenCounter;
 import com.ai.autoconfigure.vector.AiEmbeddingAdapter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
@@ -84,6 +89,8 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     private final AiHistoryRepository historyRepository;
     private final List<AiRequestInterceptor> interceptors;
     private final ObjectMapper objectMapper;
+    private final AiPromptTemplateRegistry templateRegistry;
+    private final AiSecurityService securityService;
 
     /** 已出现过的会话ID集合（并发安全），用于支持 clearAllHistory */
     private final Set<String> knownSessions = ConcurrentHashMap.newKeySet();
@@ -104,7 +111,9 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                            CloseableHttpClient httpClient,
                            AiHistoryRepository historyRepository,
                            List<AiRequestInterceptor> interceptors,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper,
+                           AiPromptTemplateRegistry templateRegistry,
+                           AiSecurityService securityService) {
         this.adapter = adapter;
         this.embeddingAdapter = embeddingAdapter;
         this.properties = properties;
@@ -112,6 +121,10 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         this.historyRepository = historyRepository;
         this.interceptors = interceptors != null ? interceptors : Collections.emptyList();
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+        this.templateRegistry = templateRegistry != null ? templateRegistry : new AiPromptTemplateRegistry();
+        this.securityService = securityService != null ? securityService : new AiSecurityService(properties.getSecurity());
+        // 将 yml 中配置的简单模板注册到注册表（默认版本、权重 1.0）
+        this.templateRegistry.registerFromSimpleMap(properties.getTemplates());
         this.retryTemplate = buildRetryTemplate(properties);
         this.circuitBreakerDecorator = buildCircuitBreakerDecorator(properties);
     }
@@ -129,6 +142,15 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         long start = System.currentTimeMillis();
         ChatResponse response = executeWithRetry(request);
         response.setElapsedMillis(System.currentTimeMillis() - start);
+        // 响应 PII 脱敏（按 security 配置开关）
+        if (response.getContent() != null) {
+            String maskedContent = securityService.maskPii(response.getContent());
+            if (!maskedContent.equals(response.getContent())) {
+                securityService.audit(resolveSessionId(request.getSessionId()), "RESPONSE_PII_MASKED",
+                        "响应 content 已脱敏后返回");
+                response.setContent(maskedContent);
+            }
+        }
         if (properties.isLogResponse()) {
             AiLogUtils.logResponse(adapter.buildEndpoint(properties), response, response.getElapsedMillis());
         }
@@ -199,21 +221,124 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         });
     }
 
+    @Override
+    public Flux<StreamEvent> streamChatEvents(ChatRequest request) {
+        return Flux.create(sink -> {
+            try {
+                request.setStream(true);
+                prepareRequest(request);
+                long start = System.currentTimeMillis();
+
+                String endpoint = adapter.buildEndpoint(properties);
+                String lastEventId = request.getLastEventId();
+                // 断点续传：若设置了 lastEventId，记录是否已恢复（跳过历史事件直到匹配）
+                // 使用数组容器以支持 lambda 内部修改
+                final boolean[] resumed = {(lastEventId == null || lastEventId.isEmpty())};
+                int eventSeq = 0;
+
+                StringBuilder fullContent = new StringBuilder();
+                try (CloseableHttpResponse httpResponse = httpClient.execute(buildHttpPost(request))) {
+                    int code = httpResponse.getCode();
+                    if (code >= 400) {
+                        String errorBody = httpResponse.getEntity() != null
+                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8) : "";
+                        checkStatus(code, errorBody);
+                    }
+                    if (httpResponse.getEntity() == null) {
+                        throw new AiResponseException("流式响应缺少响应体（HTTP " + code + "）");
+                    }
+                    BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(httpResponse.getEntity().getContent(), StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (sink.isCancelled()) {
+                            return;
+                        }
+                        if (line.startsWith("data:")) {
+                            line = line.substring(5).trim();
+                        }
+                        if (line.isEmpty() || "[DONE]".equals(line)) {
+                            continue;
+                        }
+                        final int seq = eventSeq;
+                        adapter.parseStreamLine(line, delta -> {
+                            fullContent.append(delta);
+                            String eid = buildEventId(request.getSessionId(), seq);
+                            // 断点续传：未恢复前跳过事件，直到匹配 lastEventId
+                            if (!resumed[0]) {
+                                if (eid.equals(lastEventId)) {
+                                    resumed[0] = true;
+                                }
+                                return;
+                            }
+                            sink.next(StreamEvent.delta(delta, eid));
+                        });
+                        eventSeq++;
+                    }
+                }
+
+                // 持久化完整对话到历史
+                String sessionId = resolveSessionId(request.getSessionId());
+                historyRepository.append(sessionId, AiMessage.user(request.getPrompt()));
+                historyRepository.append(sessionId, AiMessage.assistant(fullContent.toString()));
+
+                if (properties.isLogResponse()) {
+                    log.info("[AI-STREAM] endpoint={}, elapsed={}ms, contentLength={}",
+                            endpoint, System.currentTimeMillis() - start, fullContent.length());
+                }
+                // 发送 done 事件，携带完成元数据
+                java.util.Map<String, Object> doneMeta = new java.util.HashMap<>();
+                doneMeta.put("model", properties.getModelName());
+                doneMeta.put("contentLength", fullContent.length());
+                doneMeta.put("elapsedMillis", System.currentTimeMillis() - start);
+                sink.next(StreamEvent.done(buildEventId(sessionId, eventSeq), doneMeta));
+                sink.complete();
+            } catch (Exception e) {
+                String eid = buildEventId(request.getSessionId(), 0);
+                sink.next(StreamEvent.error(e.getMessage(), eid));
+                sink.complete();
+            }
+        });
+    }
+
+    /**
+     * 构建流式事件 ID（sessionId + 序号），用于断点续传的 Last-Event-ID
+     */
+    private String buildEventId(String sessionId, int seq) {
+        String sid = sessionId != null ? sessionId : "default";
+        return sid + "-" + seq;
+    }
+
     // ==================== 模板对话 API ====================
 
     @Override
     public String chatWithTemplate(String templateName, Map<String, Object> params) {
-        return chat(buildTemplatedRequest(null, templateName, params)).getContent();
+        return chat(buildTemplatedRequest(null, templateName, null, params)).getContent();
     }
 
     @Override
     public String chatWithTemplate(String sessionId, String templateName, Map<String, Object> params) {
-        return chat(buildTemplatedRequest(sessionId, templateName, params)).getContent();
+        return chat(buildTemplatedRequest(sessionId, templateName, null, params)).getContent();
     }
 
     @Override
     public Flux<String> streamChatWithTemplate(String templateName, Map<String, Object> params) {
-        return streamChat(buildTemplatedRequest(null, templateName, params));
+        return streamChat(buildTemplatedRequest(null, templateName, null, params));
+    }
+
+    @Override
+    public String chatWithTemplateAB(String templateName, Map<String, Object> params) {
+        PromptTemplate selected = templateRegistry.getTemplateForAB(templateName);
+        if (log.isInfoEnabled()) {
+            log.info("[AI] 模板 AB 路由: name={}, selectedVersion={}, weight={}",
+                    selected.getName(), selected.getVersion(), selected.getWeight());
+        }
+        return chat(buildTemplatedRequest(null, templateName, selected.getVersion(), params)).getContent();
+    }
+
+    @Override
+    public String chatWithTemplateVersion(String templateName, String version, Map<String, Object> params) {
+        return chat(buildTemplatedRequest(null, templateName, version, params)).getContent();
     }
 
     // ==================== 向量嵌入 API ====================
@@ -303,6 +428,13 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         if (request == null || request.getPrompt() == null || request.getPrompt().trim().isEmpty()) {
             throw new AiException("AI_INVALID_REQUEST", "prompt 不能为空");
         }
+        // 安全检查：越狱/提示注入拦截 + 请求 PII 脱敏（按 security 配置开关）
+        String sanitizedPrompt = securityService.sanitize(request.getPrompt());
+        if (sanitizedPrompt != null && !sanitizedPrompt.equals(request.getPrompt())) {
+            securityService.audit(resolveSessionId(request.getSessionId()), "REQUEST_PII_MASKED",
+                    "请求 prompt 已脱敏后发送至模型");
+        }
+        request.setPrompt(sanitizedPrompt);
         if (interceptors != null) {
             for (AiRequestInterceptor interceptor : interceptors) {
                 interceptor.beforeRequest(request);
@@ -314,8 +446,64 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         if (request.getHistory().isEmpty()) {
             request.getHistory().addAll(historyRepository.getHistory(sessionId));
         }
+        // Token 预算裁剪：超过 max-context-tokens 时从最旧历史开始丢弃（保留 system 消息与当前用户输入）
+        trimHistoryByTokenBudget(request);
         if (properties.isLogRequest()) {
             AiLogUtils.logRequest(adapter.buildEndpoint(properties), adapter.getProviderName(), request, properties.getApiKey());
+        }
+    }
+
+    /**
+     * Token 预算裁剪：当历史消息总 token 数超过 history.max-context-tokens 时，
+     * 从最旧的非 system 消息开始逐条丢弃，直至总 token 数低于阈值。
+     * <p>
+     * 裁剪策略：
+     * <ul>
+     *     <li>system 消息始终保留（角色设定不丢弃）；</li>
+     *     <li>当前用户输入（request.prompt）不计入历史，但需为其预留 token 空间；</li>
+     *     <li>从最旧历史开始丢弃 user/assistant 消息，直到总 token 数 <= 预算；</li>
+     *     <li>若仅剩 system 消息仍超预算，则不再裁剪（system 消息不可丢弃）。</li>
+     * </ul>
+     * max-context-tokens <= 0 时不裁剪。
+     * </p>
+     *
+     * @param request 聊天请求（历史列表会被原地修改）
+     */
+    private void trimHistoryByTokenBudget(ChatRequest request) {
+        int maxContextTokens = properties.getHistory() != null ? properties.getHistory().getMaxContextTokens() : 0;
+        if (maxContextTokens <= 0) {
+            return;
+        }
+        List<AiMessage> history = request.getHistory();
+        if (history == null || history.isEmpty()) {
+            return;
+        }
+        // 预算需扣除当前用户输入的 token 占用
+        int promptTokens = AiTokenCounter.estimate(request.getPrompt());
+        int budget = Math.max(0, maxContextTokens - promptTokens);
+        int totalTokens = AiTokenCounter.estimate(history);
+        if (totalTokens <= budget) {
+            return;
+        }
+        // 从最旧的非 system 消息开始逐条丢弃
+        while (totalTokens > budget && !history.isEmpty()) {
+            int removeIndex = -1;
+            for (int i = 0; i < history.size(); i++) {
+                if (!MessageRole.SYSTEM.getValue().equals(history.get(i).getRole())) {
+                    removeIndex = i;
+                    break;
+                }
+            }
+            if (removeIndex < 0) {
+                // 仅剩 system 消息，不再裁剪
+                break;
+            }
+            AiMessage removed = history.remove(removeIndex);
+            totalTokens -= AiTokenCounter.estimate(removed);
+        }
+        if (log.isDebugEnabled()) {
+            log.debug("[AI] 上下文裁剪完成: maxContextTokens={}, promptTokens={}, 历史保留 {} 条, 估算 {} tokens",
+                    maxContextTokens, promptTokens, history.size(), AiTokenCounter.estimate(history));
         }
     }
 
@@ -419,15 +607,22 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     }
 
     /**
-     * 根据模板名构建聊天请求：占位符替换 + 会话绑定
+     * 根据模板名构建聊天请求：从模板注册表获取指定版本模板，占位符替换 + 会话绑定
+     *
+     * @param sessionId    会话ID（可为 null）
+     * @param templateName 模板名称
+     * @param version      模板版本号（null 表示使用默认版本）
+     * @param params       占位符参数
+     * @return 聊天请求
      */
-    private ChatRequest buildTemplatedRequest(String sessionId, String templateName, Map<String, Object> params) {
-        String template = properties.getTemplates() != null ? properties.getTemplates().get(templateName) : null;
-        if (template == null || template.isEmpty()) {
-            throw new AiException("AI_TEMPLATE_NOT_FOUND", "未找到消息模板: " + templateName
-                    + "，请在 spring.ai.custom.templates 中配置");
+    private ChatRequest buildTemplatedRequest(String sessionId, String templateName, String version, Map<String, Object> params) {
+        PromptTemplate template;
+        if (version != null && !version.isEmpty()) {
+            template = templateRegistry.getTemplate(templateName, version);
+        } else {
+            template = templateRegistry.getTemplate(templateName);
         }
-        ChatRequest request = new ChatRequest(AiPromptTemplate.render(template, params));
+        ChatRequest request = new ChatRequest(template.render(params));
         if (sessionId != null && !sessionId.isEmpty()) {
             request.setSessionId(sessionId);
         }
@@ -554,6 +749,11 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         validateRange("timeout", properties.getTimeout(), 1);
         validateRange("max-connect", properties.getMaxConnect(), 1);
         validateRange("max-tokens", properties.getMaxTokens(), 1);
+        // history.max-context-tokens >= 0（0 表示不限制）
+        if (properties.getHistory() != null && properties.getHistory().getMaxContextTokens() < 0) {
+            throw new IllegalStateException("[spring.ai.custom] 配置校验失败: "
+                    + "history.max-context-tokens 必须 >= 0，当前: " + properties.getHistory().getMaxContextTokens());
+        }
         if (properties.getTemperature() < 0 || properties.getTemperature() > 2) {
             throw new IllegalStateException("[spring.ai.custom] 配置校验失败: temperature 取值范围 0~2，当前: "
                     + properties.getTemperature());

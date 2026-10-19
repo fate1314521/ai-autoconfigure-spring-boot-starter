@@ -95,6 +95,9 @@ public class AiCustomProperties {
     /** 向量嵌入配置 */
     private EmbeddingProperties embedding = new EmbeddingProperties();
 
+    /** 安全审计配置（PII 脱敏、越狱拦截） */
+    private AiSecurityProperties security = new AiSecurityProperties();
+
     /** 多实例配置：实例名 -> 实例属性，未配置的字段继承全局 */
     private Map<String, AiInstanceProperties> instances = new LinkedHashMap<>();
 
@@ -306,6 +309,14 @@ public class AiCustomProperties {
 
     public void setEmbedding(EmbeddingProperties embedding) {
         this.embedding = embedding;
+    }
+
+    public AiSecurityProperties getSecurity() {
+        return security;
+    }
+
+    public void setSecurity(AiSecurityProperties security) {
+        this.security = security;
     }
 
     public Map<String, AiInstanceProperties> getInstances() {

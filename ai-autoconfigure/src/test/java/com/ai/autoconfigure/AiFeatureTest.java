@@ -353,7 +353,7 @@ class AiFeatureTest {
         props.getRetry().setBackoffDelay(1);
         props.getEmbedding().setModelName("text-embedding-3-small");
         DefaultAiClient client = new DefaultAiClient(new OpenAiAdapter(), new OpenAiEmbeddingAdapter(),
-                props, failingClient, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper());
+                props, failingClient, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper(), null, null);
 
         assertThatThrownBy(() -> client.embed("hello")).isInstanceOf(AiException.class);
         assertThat(calls.get()).isEqualTo(3);
@@ -380,7 +380,7 @@ class AiFeatureTest {
         props.setBaseUrl("https://api.openai.com/v1");
         props.setApiKey("sk-test");
         DefaultAiClient ai = new DefaultAiClient(new OpenAiAdapter(), null,
-                props, client, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper());
+                props, client, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper(), null, null);
 
         assertThatThrownBy(() -> ai.chat(" ")).isInstanceOf(AiException.class)
                 .hasMessageContaining("AI_INVALID_REQUEST");
@@ -415,7 +415,7 @@ class AiFeatureTest {
         props.getCircuitBreaker().setMinimumNumberOfCalls(2);
         props.getCircuitBreaker().setFailureRateThreshold(50);
         DefaultAiClient ai = new DefaultAiClient(new OpenAiAdapter(), null,
-                props, failingClient, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper());
+                props, failingClient, new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper(), null, null);
 
         // 前两次真实调用失败（网络异常）
         assertThatThrownBy(() -> ai.chat("hi")).isInstanceOf(AiException.class);

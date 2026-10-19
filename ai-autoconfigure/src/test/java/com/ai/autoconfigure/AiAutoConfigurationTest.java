@@ -238,6 +238,21 @@ class AiAutoConfigurationTest {
             @Override
             public void clearAllHistory() {
             }
+
+            @Override
+            public String chatWithTemplateAB(String templateName, java.util.Map<String, Object> params) {
+                return "custom";
+            }
+
+            @Override
+            public String chatWithTemplateVersion(String templateName, String version, java.util.Map<String, Object> params) {
+                return "custom";
+            }
+
+            @Override
+            public reactor.core.publisher.Flux<com.ai.autoconfigure.model.StreamEvent> streamChatEvents(com.ai.autoconfigure.model.ChatRequest request) {
+                return reactor.core.publisher.Flux.empty();
+            }
         }
     }
 

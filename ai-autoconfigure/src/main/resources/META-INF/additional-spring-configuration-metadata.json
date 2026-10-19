@@ -225,6 +225,35 @@
       "description": "每会话保留的最大消息条数，超出裁剪最旧消息；0 表示不限制."
     },
     {
+      "name": "spring.ai.custom.history.max-context-tokens",
+      "type": "java.lang.Integer",
+      "defaultValue": 0,
+      "description": "上下文最大 token 数（估算值），超出后裁剪最旧历史消息（保留 system 消息与当前用户输入）；0 表示不限制. 应小于模型上下文窗口且为 max-tokens 预留空间."
+    },
+    {
+      "name": "spring.ai.custom.security.mask-pii",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "是否对请求/响应中的 PII（手机号、邮箱、身份证、银行卡）进行脱敏."
+    },
+    {
+      "name": "spring.ai.custom.security.block-jailbreak",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "是否拦截疑似越狱/提示注入的请求（命中关键词则拒绝）."
+    },
+    {
+      "name": "spring.ai.custom.security.audit-log",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "是否记录安全审计日志（脱敏后的请求摘要与拦截事件）."
+    },
+    {
+      "name": "spring.ai.custom.security.jailbreak-keywords",
+      "type": "java.util.List<java.lang.String>",
+      "description": "越狱检测关键词列表，命中任意一个即判定为疑似越狱（不区分大小写）."
+    },
+    {
       "name": "spring.ai.custom.embedding.enable",
       "type": "java.lang.Boolean",
       "defaultValue": true,

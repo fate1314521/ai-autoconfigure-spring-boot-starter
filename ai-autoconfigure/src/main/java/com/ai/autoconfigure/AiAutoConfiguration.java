@@ -13,6 +13,9 @@ import com.ai.autoconfigure.properties.AiCustomProperties;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
 import com.ai.autoconfigure.repository.InMemoryAiHistoryRepository;
 import com.ai.autoconfigure.repository.RedisAiHistoryRepository;
+import com.ai.autoconfigure.security.AiSecurityService;
+import com.ai.autoconfigure.template.AiPromptTemplateRegistry;
+import com.ai.autoconfigure.template.PromptTemplate;
 import com.ai.autoconfigure.vector.AiEmbeddingAdapter;
 import com.ai.autoconfigure.vector.AiVectorStore;
 import com.ai.autoconfigure.vector.InMemoryVectorStore;
@@ -166,6 +169,33 @@ public class AiAutoConfiguration {
     }
 
     /**
+     * Prompt 模板注册表：支持模板版本化与 AB 实验加权路由。
+     * <p>自动注册 yml 中 spring.ai.custom.templates 配置的模板（默认版本、权重 1.0）；
+     * 业务方可声明 {@link PromptTemplate} Bean 注册多版本模板用于 AB 实验。</p>
+     */
+    @Bean
+    @ConditionalOnMissingBean(AiPromptTemplateRegistry.class)
+    public AiPromptTemplateRegistry aiPromptTemplateRegistry(AiCustomProperties properties,
+                                                             ObjectProvider<PromptTemplate> customTemplates) {
+        AiPromptTemplateRegistry registry = new AiPromptTemplateRegistry();
+        // 1. 注册 yml 配置的简单模板（默认版本）
+        registry.registerFromSimpleMap(properties.getTemplates());
+        // 2. 注册业务方声明的 PromptTemplate Bean（支持多版本 + AB 权重）
+        customTemplates.orderedStream().forEach(registry::register);
+        return registry;
+    }
+
+    /**
+     * AI 安全服务：提供 PII 脱敏与越狱/提示注入拦截能力。
+     * <p>由 spring.ai.custom.security.* 配置控制开关，默认关闭脱敏与拦截，仅保留审计日志。</p>
+     */
+    @Bean
+    @ConditionalOnMissingBean(AiSecurityService.class)
+    public AiSecurityService aiSecurityService(AiCustomProperties properties) {
+        return new AiSecurityService(properties.getSecurity());
+    }
+
+    /**
      * 主客户端：全局配置构建的默认 AiClient，业务方注入此接口使用
      * <p>适配器从注册表按 provider 配置解析（含自定义厂商）；
      * 业务方自定义 AiClient Bean 时，此默认实现不会创建</p>
@@ -178,14 +208,17 @@ public class AiAutoConfiguration {
                              AiHistoryRepository aiHistoryRepository,
                              ObjectProvider<AiRequestInterceptor> interceptors,
                              ObjectProvider<AiEmbeddingAdapter> embeddingAdapter,
-                             ObjectProvider<ObjectMapper> objectMapper) {
+                             ObjectProvider<ObjectMapper> objectMapper,
+                             AiPromptTemplateRegistry aiPromptTemplateRegistry,
+                             AiSecurityService aiSecurityService) {
         AiProviderAdapter adapter = adapterRegistry.getAdapter(properties.getProvider());
         AiEmbeddingAdapter embedding = embeddingAdapter.getIfAvailable();
         if (embedding == null) {
             embedding = AiClientFactory.createEmbeddingAdapter(properties);
         }
         return new DefaultAiClient(adapter, embedding, properties, aiHttpClient, aiHistoryRepository,
-                interceptors.orderedStream().collect(Collectors.toList()), objectMapper.getIfAvailable(ObjectMapper::new));
+                interceptors.orderedStream().collect(Collectors.toList()),
+                objectMapper.getIfAvailable(ObjectMapper::new), aiPromptTemplateRegistry, aiSecurityService);
     }
 
     /**
@@ -201,7 +234,9 @@ public class AiAutoConfiguration {
                                              CloseableHttpClient aiHttpClient,
                                              AiHistoryRepository aiHistoryRepository,
                                              ObjectProvider<AiRequestInterceptor> interceptors,
-                                             ObjectProvider<ObjectMapper> objectMapper) {
+                                             ObjectProvider<ObjectMapper> objectMapper,
+                                             AiPromptTemplateRegistry aiPromptTemplateRegistry,
+                                             AiSecurityService aiSecurityService) {
         Map<String, AiClient> instances = new LinkedHashMap<>();
         if (properties.getInstances() != null && !properties.getInstances().isEmpty()) {
             List<AiRequestInterceptor> interceptorList = interceptors.orderedStream().collect(Collectors.toList());
@@ -218,7 +253,7 @@ public class AiAutoConfiguration {
                 AiCustomProperties merged = instanceProps.mergeTo(properties);
                 AiProviderAdapter instanceAdapter = adapterRegistry.getAdapter(merged.getProvider());
                 instances.put(name, AiClientFactory.create(merged, instanceAdapter, aiHttpClient,
-                        aiHistoryRepository, interceptorList, mapper));
+                        aiHistoryRepository, interceptorList, mapper, aiPromptTemplateRegistry, aiSecurityService));
                 log.info("[AI] 多实例已注册: name={}, provider={}, model={}",
                         name, merged.getProvider(), merged.getModelName());
             });

@@ -21,6 +21,11 @@ public class HistoryProperties {
     /** 每个会话保留的最大消息条数（超出后裁剪最旧消息），0 表示不限制 */
     private int maxMessages = 100;
 
+    /** 上下文最大 token 数（超出后裁剪最旧历史消息），0 表示不限制。
+     *  裁剪策略：保留 system 消息 + 最新的用户/助手消息，从最旧历史开始丢弃直至 token 数低于阈值。
+     *  该值应小于模型的上下文窗口大小，且需为 max-tokens（输出）预留空间。 */
+    private int maxContextTokens = 0;
+
     public String getType() {
         return type;
     }
@@ -51,5 +56,13 @@ public class HistoryProperties {
 
     public void setMaxMessages(int maxMessages) {
         this.maxMessages = maxMessages;
+    }
+
+    public int getMaxContextTokens() {
+        return maxContextTokens;
+    }
+
+    public void setMaxContextTokens(int maxContextTokens) {
+        this.maxContextTokens = maxContextTokens;
     }
 }

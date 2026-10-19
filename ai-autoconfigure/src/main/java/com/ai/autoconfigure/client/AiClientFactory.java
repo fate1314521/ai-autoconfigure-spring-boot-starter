@@ -9,6 +9,8 @@ import com.ai.autoconfigure.exception.AiException;
 import com.ai.autoconfigure.interceptor.AiRequestInterceptor;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
+import com.ai.autoconfigure.security.AiSecurityService;
+import com.ai.autoconfigure.template.AiPromptTemplateRegistry;
 import com.ai.autoconfigure.vector.AiEmbeddingAdapter;
 import com.ai.autoconfigure.vector.OllamaEmbeddingAdapter;
 import com.ai.autoconfigure.vector.OpenAiEmbeddingAdapter;
@@ -120,9 +122,11 @@ public final class AiClientFactory {
                                   CloseableHttpClient httpClient,
                                   AiHistoryRepository historyRepository,
                                   List<AiRequestInterceptor> interceptors,
-                                  ObjectMapper objectMapper) {
+                                  ObjectMapper objectMapper,
+                                  AiPromptTemplateRegistry templateRegistry,
+                                  AiSecurityService securityService) {
         DefaultAiClient client = new DefaultAiClient(adapter, createEmbeddingAdapter(props), props,
-                httpClient, historyRepository, interceptors, objectMapper);
+                httpClient, historyRepository, interceptors, objectMapper, templateRegistry, securityService);
         // 工厂创建的对象不经 Spring 生命周期，需手动触发启动校验（api-key/base-url/参数范围），
         // 保证多实例与主客户端具备相同的配置校验与 ollama 默认地址回退
         client.afterPropertiesSet();

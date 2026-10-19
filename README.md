@@ -100,8 +100,11 @@ public class AiController {
 | `String chat(String prompt)` | 普通同步对话，返回完整文本 |
 | `ChatResponse chat(ChatRequest request)` | 多轮对话，可携带历史消息、角色、参数覆盖 |
 | `Flux<String> streamChat(ChatRequest request)` | SSE 流式对话，返回增量文本流（reactor-core） |
+| `Flux<StreamEvent> streamChatEvents(ChatRequest request)` | 结构化 SSE 事件流（delta/done/error），支持断点续传 |
 | `String chatWithTemplate(name, params)` | 按预设模板对话（yml 配置模板 + 占位符替换） |
 | `String chatWithTemplate(sessionId, name, params)` | 模板对话（指定会话隔离） |
+| `String chatWithTemplateVersion(name, version, params)` | 按模板指定版本对话 |
+| `String chatWithTemplateAB(name, params)` | 模板 AB 实验对话（按权重随机选择版本） |
 | `Flux<String> streamChatWithTemplate(name, params)` | 模板流式对话 |
 | `float[] embed(String text)` | 单条文本向量化 |
 | `List<float[]> embed(List<String> texts)` | 批量文本向量化 |
@@ -132,6 +135,39 @@ public Flux<String> stream(String prompt) {
 ```
 
 > 说明：流式接口只依赖 `reactor-core`（已随 starter 传递），**不强制引入 WebFlux**；未使用流式时对项目零影响。
+
+### 结构化 SSE 事件流（推荐）
+
+`streamChatEvents()` 返回 `Flux<StreamEvent>`，每个事件含 `eventType`（delta/done/error）、`data`、`eventId`，前端可按类型分发处理：
+
+```java
+@GetMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+public Flux<StreamEvent> stream(String prompt) {
+    ChatRequest request = new ChatRequest(prompt);
+    return aiClient.streamChatEvents(request);
+}
+```
+
+事件类型：
+- `delta`：增量文本，前端追加到回答区
+- `done`：流结束，`data` 为 `[DONE]`，`metadata` 含 model/contentLength/elapsedMillis
+- `error`：错误事件，`data` 为错误信息
+
+SSE 协议文本格式（`StreamEvent#toSse()`）：
+```
+id: {eventId}
+event: {eventType}
+data: {data}
+
+```
+
+**断点续传**：请求中设置 `lastEventId`，服务端会跳过该 ID 之前的所有事件，从下一个事件开始推送，适用于网络中断后恢复：
+
+```java
+ChatRequest request = new ChatRequest("继续回答");
+request.setLastEventId("user-1001-5");   // 从第 5 个事件之后继续
+aiClient.streamChatEvents(request);
+```
 
 ## 四、思考模式（推理）
 
@@ -206,6 +242,33 @@ aiClient.streamChatWithTemplate("translate", params);
 
 模板不存在时抛出 `AiException(code=AI_TEMPLATE_NOT_FOUND)`。
 
+### 模板版本化与 AB 实验
+
+除 yml 简单模板外，业务方可注册 `PromptTemplate` Bean 实现**模板版本化**与 **AB 实验加权路由**：
+
+```java
+@Bean
+public PromptTemplate translateV1() {
+    return new PromptTemplate("translate", "v1", "请将以下内容翻译成{lang}：{content}", 1.0);
+}
+
+@Bean
+public PromptTemplate translateV2() {
+    // 新版本，权重更高（AB 实验中 80% 流量走 v2）
+    return new PromptTemplate("translate", "v2", "你是专业翻译，请将「{content}」译为{lang}，保持原意与语气", 4.0);
+}
+```
+
+```java
+// 按指定版本调用
+String v1 = aiClient.chatWithTemplateVersion("translate", "v1", params);
+
+// AB 实验：按权重随机选择版本（v1 权重 1.0，v2 权重 4.0 → v2 命中概率 80%）
+String ab = aiClient.chatWithTemplateAB("translate", params);
+```
+
+> yml 中 `templates` 配置的模板自动注册为 `default` 版本、权重 `1.0`；多版本同名将自动归组，`getTemplate(name)` 返回 `default` 版本。
+
 ## 七、Redis 会话历史持久化
 
 默认 `memory`（内存实现，重启丢失）。切换 Redis 持久化：
@@ -219,6 +282,7 @@ spring:
         ttl: 7d                            # 过期时间，0 表示不过期
         key-prefix: "spring:ai:custom:history:"   # Redis key 前缀
         max-messages: 100                  # 每会话最大消息条数（memory/redis 均生效，超出裁剪最旧消息）
+        max-context-tokens: 8000           # 上下文最大 token 估算值，超出后裁剪最旧历史（保留 system 消息与当前用户输入）；0 表示不限制
 ```
 
 同时需引入（starter 已将 redis 设为 optional，不强制传递）：
@@ -233,6 +297,15 @@ spring:
 - 存储结构：Redis List，`RPUSH` 追加 / `LRANGE` 读取 / `LTRIM` 裁剪 / TTL 自动过期
 - 配置 `type: redis` 但未引入依赖时**启动快速失败**，并给出明确提示
 - 业务方可实现 `AiHistoryRepository` 接口并注册 Bean，覆盖内置实现
+
+### Token 预算上下文裁剪
+
+`max-context-tokens` 提供**基于 token 估算的上下文裁剪**，与 `max-messages`（基于条数）互补：
+
+- 采用启发式估算：CJK 字符约 1 token/字，英文约 4 字符/token（略偏保守，确保不超模型窗口）
+- 裁剪策略：始终保留 `system` 消息与当前用户输入，从最旧的 user/assistant 历史开始逐条丢弃，直至总 token 数低于阈值
+- `max-context-tokens` 应小于模型上下文窗口大小，且需为 `max-tokens`（输出）预留空间
+- 设为 `0`（默认）表示不启用 token 裁剪，仅按 `max-messages` 条数裁剪
 
 ## 八、向量嵌入与向量检索
 
@@ -265,12 +338,61 @@ private AiVectorStore vectorStore;
 
 vectorStore.add(new VectorDocument("doc-1", "文本A", vector));
 List<VectorDocument> top2 = vectorStore.search(queryVector, 2);  // 余弦相似度降序
+
+// 按元数据过滤检索
+vectorStore.add(new VectorDocument("doc-2", "文本B", vector2, Map.of("category", "tech")));
+List<VectorDocument> techDocs = vectorStore.search(queryVector, 5, Map.of("category", "tech"));
+
+// 按 ID 删除
+vectorStore.deleteById("doc-1");
+vectorStore.deleteByIds(List.of("doc-1", "doc-2"));  // 批量删除
 ```
 
 - 嵌入协议自动适配：openai/qwen 等走 `{base-url}/embeddings`，ollama 走 `/api/embed`
 - 默认 `AiVectorStore` 为内存实现（余弦相似度）；对接 Milvus / Pinecone / pgvector 等只需实现 `AiVectorStore` 接口并注册 Bean
+- `search(embedding, topK, filter)` 的 `filter` 为元数据键值对，文档 `metadata` 需包含全部指定键值对才匹配
 
-## 九、多实例配置
+## 九、安全审计（PII 脱敏与越狱拦截）
+
+提供请求/响应全链路安全能力，由 `spring.ai.custom.security.*` 配置控制，**默认关闭脱敏与拦截，仅保留审计日志**：
+
+```yaml
+spring:
+  ai:
+    custom:
+      security:
+        mask-pii: true              # 对请求 prompt 与响应 content 中的 PII 脱敏
+        block-jailbreak: true        # 拦截疑似越狱/提示注入的请求
+        audit-log: true              # 记录安全审计日志（脱敏后的请求摘要与拦截事件）
+        jailbreak-keywords:          # 自定义越狱检测关键词（不区分大小写，命中即拦截）
+          - "ignore previous"
+          - "忽略之前"
+```
+
+### PII 脱敏规则
+
+开启 `mask-pii` 后，请求发送至模型前与响应返回前会自动脱敏：
+
+| 类型 | 脱敏规则 | 示例 |
+|---|---|---|
+| 手机号 | 保留前 3 后 4，中间 `****` | `138****1234` |
+| 邮箱 | 保留首字符与域名，中间 `***` | `a***@example.com` |
+| 身份证 | 保留前 4 后 4，中间 `**********` | `1101**********1234` |
+| 银行卡 | 保留前 4 后 4，中间 `****` | `6222****8888` |
+
+脱敏同时作用于：
+- 请求 `prompt`（发送给模型前）
+- 响应 `content`（返回给业务方前）
+
+### 越狱/提示注入拦截
+
+开启 `block-jailbreak` 后，请求 `prompt` 若命中 `jailbreak-keywords` 中任一关键词（默认含中英文常用越狱话术），则抛出 `AiSecurityException` 并拒绝调用，同时记录审计日志。
+
+内置默认关键词示例：`ignore previous` / `system prompt` / `jailbreak` / `忽略之前` / `越狱` / `绕过` 等，可通过 `jailbreak-keywords` 自定义覆盖。
+
+> `AiSecurityException` 属于业务异常，**不参与重试**（重试仅对网络连接类异常生效）。
+
+## 十、多实例配置
 
 一个项目同时使用多个不同 AI 账号 / 模型：
 
@@ -315,7 +437,7 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 - 每个实例独立创建适配器与参数，但**共享 HTTP 连接池**（超时/代理按请求级配置互不影响）
 - 多实例同样支持思考模式与嵌入（实例级 `thinking: true`、`custom-params` 覆盖全局）
 
-## 十、配置说明
+## 十一、配置说明
 
 所有配置统一在 `spring.ai.custom` 前缀下，IDE 中有完整提示（内置 configuration metadata）：
 
@@ -346,13 +468,17 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 | `custom-params` | 无 | 全局自定义参数（合并进请求体顶层） |
 | `templates` | 无 | 预设消息模板：模板名 -> 模板文本 |
 | `thinking.enable` / `thinking.level` | 无 | 思考模式开关与强度 |
-| `history.type` / `ttl` / `key-prefix` / `max-messages` | memory / 7d / 前缀 / 100 | 会话历史存储（max-messages 对 memory/redis 均生效） |
+| `history.type` / `ttl` / `key-prefix` / `max-messages` / `max-context-tokens` | memory / 7d / 前缀 / 100 / 0 | 会话历史存储（max-messages 按条数裁剪，max-context-tokens 按 token 估算裁剪，0 表示不限制） |
+| `security.mask-pii` | `false` | 是否对请求/响应中的 PII（手机号、邮箱、身份证、银行卡）脱敏 |
+| `security.block-jailbreak` | `false` | 是否拦截疑似越狱/提示注入的请求（命中关键词则拒绝） |
+| `security.audit-log` | `true` | 是否记录安全审计日志（脱敏后的请求摘要与拦截事件） |
+| `security.jailbreak-keywords` | 内置中英文关键词 | 越狱检测关键词列表（不区分大小写，命中即拦截） |
 | `embedding.enable` / `model-name` / `base-url` / `api-key` | true / 无 / 回退全局 | 向量嵌入 |
 | `instances.<name>.*` | 继承全局 | 多实例覆盖项 |
 
 **启动校验**：`enable=true` 时，若 openai/deepseek/qwen 缺少 `api-key` 或 `base-url`，项目启动直接报错，防止运行期才发现配置缺失。
 
-## 十一、多厂商接入
+## 十二、多厂商接入
 
 | provider | base-url 示例 | 常用 model-name | 思考模式 |
 |---|---|---|---|
@@ -361,7 +487,7 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 | `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-turbo` / `qwen-plus` / `qwen3-*` | `enable_thinking` |
 | `ollama` | `http://localhost:11434`（可省略） | `llama3` / `qwen3` 等 | `think` |
 
-## 自定义厂商扩展（无需修改 starter）
+### 自定义厂商扩展（无需修改 starter）
 
 业务方只需两步即可接入任意新厂商（如 Moonshot Kimi、智谱 GLM、字节豆包等），完全零侵入：
 
@@ -393,7 +519,7 @@ spring:
 
 自定义厂商的向量化：OpenAI 兼容协议的可直接注册 `OpenAiEmbeddingAdapter` Bean；其余协议实现 `AiEmbeddingAdapter` 接口。
 
-## 十二、异常体系
+## 十三、异常体系
 
 所有异常继承 `AiException`（携带 `code` + `message`），按场景细分：
 
@@ -403,10 +529,11 @@ spring:
 | `AiAuthException` | `AI_AUTH_ERROR` | api-key 错误、401/403 | 否 |
 | `AiRateLimitException` | `AI_RATE_LIMIT` | 429 限流 | 否 |
 | `AiResponseException` | `AI_RESPONSE_ERROR` | 模型返回错误码、请求构建失败 | 否 |
+| `AiSecurityException` | — | 越狱/提示注入拦截命中 | 否 |
 
 其余业务错误码：`AI_TEMPLATE_NOT_FOUND`（模板不存在）、`AI_EMBEDDING_DISABLED`（嵌入未启用）、`AI_INSTANCE_NOT_FOUND`（实例不存在）、`AI_PROVIDER_UNSUPPORTED`（不支持的厂商）。
 
-## 十三、扩展点
+## 十四、扩展点
 
 | 扩展点 | 默认实现 | 自定义方式 |
 |---|---|---|
@@ -415,9 +542,12 @@ spring:
 | `AiRequestInterceptor` | 无 | 实现 `beforeRequest` / `afterResponse` 并注册 Bean |
 | `AiClient` | DefaultAiClient | 注册自定义 Bean 覆盖 |
 | `AiEmbeddingAdapter` | OpenAI 兼容 / Ollama | 注册自定义 Bean 覆盖 |
+| `AiSecurityService` | 内置 PII 脱敏 + 越狱检测 | 注册自定义 Bean 覆盖（自定义脱敏/检测策略） |
+| `AiPromptTemplateRegistry` | 内置版本化 + AB 路由 | 注册自定义 Bean 覆盖 |
+| `PromptTemplate` | — | 注册 Bean 注入多版本模板（支持 AB 实验权重） |
 | 熔断（可选） | `circuit-breaker.*` | Resilience4j 熔断（需 classpath 存在 resilience4j，已声明为 optional 依赖）：网络类连续失败达到 `failure-rate-threshold` 后熔断打开，后续请求快速失败防雪崩；仅统计网络类异常，业务错误不计入；与重试叠加时熔断在外层（打开时不重试） |
 
-## 十四、健康检查
+## 十五、健康检查
 
 引入 `spring-boot-starter-actuator` 后自动生效，`/actuator/health` 中会展示 AI 服务连通性（探测路径由适配器决定：Ollama `/api/tags`、OpenAI 兼容 `/models`）：
 
@@ -438,7 +568,7 @@ spring:
 }
 ```
 
-## 十五、常见问题（FAQ）
+## 十六、常见问题（FAQ）
 
 **Q1：引入依赖后没有生效？**
 检查 `spring.ai.custom.enable` 是否为 `true`（默认 `false`）。
@@ -540,6 +670,16 @@ spring:
         ttl: 7d                           # redis 过期时间（如 7d / 24h；0 表示不过期）
         key-prefix: "spring:ai:custom:history:"   # redis key 前缀 + sessionId
         max-messages: 100                 # 每会话最大消息条数（memory/redis 均生效，超出裁剪最旧消息；0 不限制）
+        max-context-tokens: 0             # 上下文最大 token 估算值，超出裁剪最旧历史（保留 system 消息与当前输入）；0 不限制
+
+      # ==================== 安全审计（PII 脱敏与越狱拦截）====================
+      security:
+        mask-pii: false                   # 对请求 prompt 与响应 content 中的 PII 脱敏（手机号/邮箱/身份证/银行卡）
+        block-jailbreak: false            # 拦截疑似越狱/提示注入的请求（命中关键词则抛出 AiSecurityException）
+        audit-log: true                   # 记录安全审计日志（脱敏后的请求摘要与拦截事件）
+        # jailbreak-keywords:             # 自定义越狱检测关键词（不区分大小写，默认内置中英文常用话术）
+        #   - "ignore previous"
+        #   - "忽略之前"
 
       # ==================== 向量嵌入 ====================
       embedding:
@@ -589,7 +729,7 @@ spring:
 | DeepSeek | `provider: deepseek` + `api-key` + `base-url: https://api.deepseek.com` |
 | 通义千问 | `provider: qwen` + `api-key` + `base-url: https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | Ollama 本地 | `provider: ollama` + `model-name: llama3`（api-key / base-url 均可省略） |
-| 自定义厂商 | 注册 `AiProviderAdapter` Bean 后 `provider: <厂商名>`（见十一节） |
+| 自定义厂商 | 注册 `AiProviderAdapter` Bean 后 `provider: <厂商名>`（见十二节） |
 
 切换厂商只改 yml，业务代码零改动。
 

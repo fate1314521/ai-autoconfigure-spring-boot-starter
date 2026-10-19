@@ -1,6 +1,7 @@
 package com.ai.autoconfigure.vector;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 向量存储扩展点
@@ -36,6 +37,32 @@ public interface AiVectorStore {
      * @return 相似文档列表（similarityScore 已回填）
      */
     List<VectorDocument> search(float[] queryEmbedding, int topK);
+
+    /**
+     * 带元数据过滤的相似度检索
+     *
+     * @param queryEmbedding 查询向量
+     * @param topK           返回条数
+     * @param filter         元数据过滤条件（文档 metadata 需包含全部指定键值对），null 表示不过滤
+     * @return 相似文档列表
+     */
+    List<VectorDocument> search(float[] queryEmbedding, int topK, Map<String, Object> filter);
+
+    /**
+     * 按文档 ID 删除
+     *
+     * @param id 文档 ID
+     * @return true 表示删除成功，false 表示文档不存在
+     */
+    boolean deleteById(String id);
+
+    /**
+     * 按文档 ID 批量删除
+     *
+     * @param ids 文档 ID 列表
+     * @return 实际删除的文档数
+     */
+    int deleteByIds(List<String> ids);
 
     /**
      * 当前存储的文档数量

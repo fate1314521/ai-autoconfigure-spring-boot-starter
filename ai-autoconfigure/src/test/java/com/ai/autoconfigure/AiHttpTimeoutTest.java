@@ -95,7 +95,7 @@ class AiHttpTimeoutTest {
         // 经由自动配置 Bean 方法构建客户端（与生产装配一致，含连接池获取超时）
         httpClient = new AiAutoConfiguration().aiHttpClient(props);
         return AiClientFactory.create(props, new OpenAiAdapter(), httpClient,
-                new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper());
+                new InMemoryAiHistoryRepository(), Collections.emptyList(), new ObjectMapper(), null, null);
     }
 
     @Test

@@ -2,13 +2,16 @@ package com.ai.autoconfigure.vector;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * 内存向量存储默认实现
  * <p>
  * 使用余弦相似度进行检索，线程安全（CopyOnWriteArrayList）。
+ * 支持元数据过滤、按 ID 删除、批量删除。
  * 适合开发/测试与小数据量场景；生产环境建议实现 {@link AiVectorStore}
  * 对接 Milvus / Pinecone / pgvector 等专业向量数据库。
  * </p>
@@ -35,12 +38,21 @@ public class InMemoryVectorStore implements AiVectorStore {
 
     @Override
     public List<VectorDocument> search(float[] queryEmbedding, int topK) {
+        return search(queryEmbedding, topK, null);
+    }
+
+    @Override
+    public List<VectorDocument> search(float[] queryEmbedding, int topK, Map<String, Object> filter) {
         if (queryEmbedding == null || queryEmbedding.length == 0 || topK <= 0) {
             return new ArrayList<>();
         }
         List<VectorDocument> scored = new ArrayList<>(documents.size());
         for (VectorDocument doc : documents) {
             if (doc.getEmbedding() != null && doc.getEmbedding().length == queryEmbedding.length) {
+                // 元数据过滤：文档 metadata 需包含全部指定键值对
+                if (!matchFilter(doc.getMetadata(), filter)) {
+                    continue;
+                }
                 VectorDocument copy = new VectorDocument(doc.getId(), doc.getContent(), doc.getEmbedding(), doc.getMetadata());
                 copy.setSimilarityScore(cosineSimilarity(queryEmbedding, doc.getEmbedding()));
                 scored.add(copy);
@@ -51,6 +63,36 @@ public class InMemoryVectorStore implements AiVectorStore {
     }
 
     @Override
+    public boolean deleteById(String id) {
+        if (id == null) {
+            return false;
+        }
+        Iterator<VectorDocument> it = documents.iterator();
+        while (it.hasNext()) {
+            VectorDocument doc = it.next();
+            if (id.equals(doc.getId())) {
+                it.remove();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public int deleteByIds(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (String id : ids) {
+            if (deleteById(id)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    @Override
     public int size() {
         return documents.size();
     }
@@ -58,6 +100,29 @@ public class InMemoryVectorStore implements AiVectorStore {
     @Override
     public void clear() {
         documents.clear();
+    }
+
+    /**
+     * 元数据过滤匹配：文档 metadata 需包含 filter 中全部键值对
+     *
+     * @param docMetadata 文档元数据
+     * @param filter      过滤条件
+     * @return true 表示匹配
+     */
+    private boolean matchFilter(Map<String, Object> docMetadata, Map<String, Object> filter) {
+        if (filter == null || filter.isEmpty()) {
+            return true;
+        }
+        if (docMetadata == null) {
+            return false;
+        }
+        for (Map.Entry<String, Object> entry : filter.entrySet()) {
+            Object docValue = docMetadata.get(entry.getKey());
+            if (docValue == null || !docValue.equals(entry.getValue())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

@@ -3,6 +3,7 @@ package com.ai.autoconfigure.client;
 import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.model.ChatResponse;
+import com.ai.autoconfigure.model.StreamEvent;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -48,6 +49,19 @@ public interface AiClient {
     Flux<String> streamChat(ChatRequest request);
 
     /**
+     * SSE 流式对话（结构化事件），返回 Flux<StreamEvent>
+     * <p>
+     * 每个事件包含 eventType（delta/done/error）、data、eventId，
+     * 支持断点续传：请求中设置 lastEventId 后，服务端从该事件之后继续推送。
+     * 前端可通过 event.getType() 分发处理：delta 追加文本、done 关闭连接、error 展示错误。
+     * </p>
+     *
+     * @param request 聊天请求（stream 需为 true，可设置 lastEventId 断点续传）
+     * @return 结构化事件流
+     */
+    Flux<StreamEvent> streamChatEvents(ChatRequest request);
+
+    /**
      * 按预设模板对话（模板在 yml 的 spring.ai.custom.templates 中配置）
      * <p>使用默认会话</p>
      *
@@ -75,6 +89,26 @@ public interface AiClient {
      * @return 增量文本流
      */
     Flux<String> streamChatWithTemplate(String templateName, Map<String, Object> params);
+
+    /**
+     * 按预设模板的 AB 实验版本进行对话（按权重随机选择模板版本）
+     * <p>支持多版本模板灰度发布，每次调用按权重随机选择一个版本渲染</p>
+     *
+     * @param templateName 模板名称
+     * @param params       模板占位符参数
+     * @return 模型返回的完整文本
+     */
+    String chatWithTemplateAB(String templateName, Map<String, Object> params);
+
+    /**
+     * 按预设模板的指定版本进行对话
+     *
+     * @param templateName 模板名称
+     * @param version      模板版本号
+     * @param params       模板占位符参数
+     * @return 模型返回的完整文本
+     */
+    String chatWithTemplateVersion(String templateName, String version, Map<String, Object> params);
 
     /**
      * 文本向量化（单条）

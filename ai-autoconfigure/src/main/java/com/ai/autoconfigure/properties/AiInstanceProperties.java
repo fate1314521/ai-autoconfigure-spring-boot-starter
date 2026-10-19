@@ -75,6 +75,7 @@ public class AiInstanceProperties {
         merged.setTemplates(global.getTemplates());
         merged.setEmbedding(global.getEmbedding());
         merged.setHistory(global.getHistory());
+        merged.setSecurity(global.getSecurity());
         // 2. thinking 深拷贝后应用实例覆盖（实例覆盖只作用于本实例，不影响全局配置对象）
         ThinkingProperties mergedThinking = new ThinkingProperties();
         if (global.getThinking() != null) {

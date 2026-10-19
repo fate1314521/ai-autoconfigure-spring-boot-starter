@@ -51,6 +51,9 @@ public class ChatRequest {
     /** 扩展参数（透传给模型API的额外字段） */
     private List<AiMessage> messages;
 
+    /** 断点续传的最后事件 ID（SSE Last-Event-ID），非空时服务端尝试从该事件之后继续推送 */
+    private String lastEventId;
+
     public ChatRequest() {
     }
 
@@ -176,6 +179,14 @@ public class ChatRequest {
 
     public void setMessages(List<AiMessage> messages) {
         this.messages = messages;
+    }
+
+    public String getLastEventId() {
+        return lastEventId;
+    }
+
+    public void setLastEventId(String lastEventId) {
+        this.lastEventId = lastEventId;
     }
 
     @Override
