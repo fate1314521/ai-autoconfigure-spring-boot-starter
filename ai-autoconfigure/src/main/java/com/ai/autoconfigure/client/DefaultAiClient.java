@@ -199,13 +199,15 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                             continue;
                         }
                         adapter.parseStreamLine(line, delta -> {
-                            fullContent.append(delta);
-                            sink.next(delta);
+                            // 流式响应 PII 脱敏（按 security 配置开关）
+                            String maskedDelta = securityService.maskPii(delta);
+                            fullContent.append(maskedDelta);
+                            sink.next(maskedDelta);
                         });
                     }
                 }
 
-                // 持久化完整对话到历史
+                // 持久化完整对话到历史（已脱敏）
                 String sessionId = resolveSessionId(request.getSessionId());
                 historyRepository.append(sessionId, AiMessage.user(request.getPrompt()));
                 historyRepository.append(sessionId, AiMessage.assistant(fullContent.toString()));
@@ -262,7 +264,9 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                         }
                         final int seq = eventSeq;
                         adapter.parseStreamLine(line, delta -> {
-                            fullContent.append(delta);
+                            // 流式响应 PII 脱敏（按 security 配置开关）
+                            String maskedDelta = securityService.maskPii(delta);
+                            fullContent.append(maskedDelta);
                             String eid = buildEventId(request.getSessionId(), seq);
                             // 断点续传：未恢复前跳过事件，直到匹配 lastEventId
                             if (!resumed[0]) {
@@ -271,7 +275,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                                 }
                                 return;
                             }
-                            sink.next(StreamEvent.delta(delta, eid));
+                            sink.next(StreamEvent.delta(maskedDelta, eid));
                         });
                         eventSeq++;
                     }
@@ -294,9 +298,9 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                 sink.next(StreamEvent.done(buildEventId(sessionId, eventSeq), doneMeta));
                 sink.complete();
             } catch (Exception e) {
-                String eid = buildEventId(request.getSessionId(), 0);
-                sink.next(StreamEvent.error(e.getMessage(), eid));
-                sink.complete();
+                // 客户端异常（HTTP 失败/解析异常等）走 sink.error，与 streamChat 行为一致，
+                // 下游可通过 onError 感知失败；SSE error 事件（服务端推送）保持 next 语义
+                sink.error(e instanceof AiException ? e : new AiConnectException("流式对话失败: " + e.getMessage(), e));
             }
         });
     }

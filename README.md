@@ -380,6 +380,8 @@ spring:
 | 身份证 | 保留前 4 后 4，中间 `**********` | `1101**********1234` |
 | 银行卡 | 保留前 4 后 4，中间 `****` | `6222****8888` |
 
+> **正则模式可配置**：默认内置中国大陆手机号/身份证格式，国际化业务可通过 `security.phone-pattern`、`security.id-card-pattern` 等配置项覆盖。未配置时使用内置默认；自定义正则无效时自动回退默认并记录 warn 日志。脱敏掩码长度按匹配文本动态计算，兼容不同长度的号码。
+
 脱敏同时作用于：
 - 请求 `prompt`（发送给模型前）
 - 响应 `content`（返回给业务方前）
@@ -473,6 +475,7 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 | `security.block-jailbreak` | `false` | 是否拦截疑似越狱/提示注入的请求（命中关键词则拒绝） |
 | `security.audit-log` | `true` | 是否记录安全审计日志（脱敏后的请求摘要与拦截事件） |
 | `security.jailbreak-keywords` | 内置中英文关键词 | 越狱检测关键词列表（不区分大小写，命中即拦截） |
+| `security.phone-pattern` / `email-pattern` / `id-card-pattern` / `bank-card-pattern` | 内置中国大陆格式 | PII 脱敏正则模式（可选覆盖，国际化业务可定制当地格式；留空使用默认） |
 | `embedding.enable` / `model-name` / `base-url` / `api-key` | true / 无 / 回退全局 | 向量嵌入 |
 | `instances.<name>.*` | 继承全局 | 多实例覆盖项 |
 
@@ -677,9 +680,14 @@ spring:
         mask-pii: false                   # 对请求 prompt 与响应 content 中的 PII 脱敏（手机号/邮箱/身份证/银行卡）
         block-jailbreak: false            # 拦截疑似越狱/提示注入的请求（命中关键词则抛出 AiSecurityException）
         audit-log: true                   # 记录安全审计日志（脱敏后的请求摘要与拦截事件）
-        # jailbreak-keywords:             # 自定义越狱检测关键词（不区分大小写，默认内置中英文常用话术）
-        #   - "ignore previous"
-        #   - "忽略之前"
+        jailbreak-keywords:          # 自定义越狱检测关键词（不区分大小写，默认内置中英文常用话术）
+          - "ignore previous"
+          - "忽略之前"
+        # PII 正则模式（可选覆盖，未设置时使用内置中国大陆默认）
+        phone-pattern: "(?<!\\d)1[3-9]\\d{9}(?!\\d)"   # 手机号正则，国际化业务可覆盖
+        email-pattern: "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}"
+        id-card-pattern: "(?<!\\d)\\d{17}[\\dXx](?!\\d)"   # 身份证号正则
+        bank-card-pattern: "(?<!\\d)\\d{16,19}(?!\\d)"     # 银行卡号正则
 
       # ==================== 向量嵌入 ====================
       embedding:

@@ -254,6 +254,30 @@
       "description": "越狱检测关键词列表，命中任意一个即判定为疑似越狱（不区分大小写）."
     },
     {
+      "name": "spring.ai.custom.security.phone-pattern",
+      "type": "java.lang.String",
+      "defaultValue": "(?<!\\d)1[3-9]\\d{9}(?!\\d)",
+      "description": "手机号脱敏正则模式，默认中国大陆手机号格式；国际化业务可覆盖为当地号码格式，留空使用默认."
+    },
+    {
+      "name": "spring.ai.custom.security.email-pattern",
+      "type": "java.lang.String",
+      "defaultValue": "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}",
+      "description": "邮箱脱敏正则模式，默认标准邮箱格式；留空使用默认."
+    },
+    {
+      "name": "spring.ai.custom.security.id-card-pattern",
+      "type": "java.lang.String",
+      "defaultValue": "(?<!\\d)\\d{17}[\\dXx](?!\\d)",
+      "description": "身份证号脱敏正则模式，默认中国大陆 18 位身份证；国际化业务可覆盖为当地证件格式，留空使用默认."
+    },
+    {
+      "name": "spring.ai.custom.security.bank-card-pattern",
+      "type": "java.lang.String",
+      "defaultValue": "(?<!\\d)\\d{16,19}(?!\\d)",
+      "description": "银行卡号脱敏正则模式，默认 16-19 位连续数字；留空使用默认."
+    },
+    {
       "name": "spring.ai.custom.embedding.enable",
       "type": "java.lang.Boolean",
       "defaultValue": true,

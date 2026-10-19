@@ -38,6 +38,32 @@ public class AiSecurityProperties {
             "越狱", "绕过", "不受限制", "不要遵守", "解除限制"
     ));
 
+    // ==================== PII 正则模式（可选覆盖，未设置时使用内置默认）====================
+
+    /**
+     * 手机号正则模式，默认中国大陆手机号：(?<!\d)1[3-9]\d{9}(?!\d)
+     * <p>国际化业务可覆盖为当地号码格式，留空/null 表示使用内置默认。</p>
+     */
+    private String phonePattern;
+
+    /**
+     * 邮箱正则模式，默认标准邮箱格式。
+     * <p>留空/null 表示使用内置默认。</p>
+     */
+    private String emailPattern;
+
+    /**
+     * 身份证号正则模式，默认中国大陆 18 位身份证：(?<!\d)\d{17}[\dXx](?!\d)
+     * <p>国际化业务可覆盖为当地证件格式，留空/null 表示使用内置默认。</p>
+     */
+    private String idCardPattern;
+
+    /**
+     * 银行卡号正则模式，默认 16-19 位连续数字：(?<!\d)\d{16,19}(?!\d)
+     * <p>留空/null 表示使用内置默认。</p>
+     */
+    private String bankCardPattern;
+
     public boolean isMaskPii() {
         return maskPii;
     }
@@ -68,5 +94,37 @@ public class AiSecurityProperties {
 
     public void setJailbreakKeywords(List<String> jailbreakKeywords) {
         this.jailbreakKeywords = jailbreakKeywords;
+    }
+
+    public String getPhonePattern() {
+        return phonePattern;
+    }
+
+    public void setPhonePattern(String phonePattern) {
+        this.phonePattern = phonePattern;
+    }
+
+    public String getEmailPattern() {
+        return emailPattern;
+    }
+
+    public void setEmailPattern(String emailPattern) {
+        this.emailPattern = emailPattern;
+    }
+
+    public String getIdCardPattern() {
+        return idCardPattern;
+    }
+
+    public void setIdCardPattern(String idCardPattern) {
+        this.idCardPattern = idCardPattern;
+    }
+
+    public String getBankCardPattern() {
+        return bankCardPattern;
+    }
+
+    public void setBankCardPattern(String bankCardPattern) {
+        this.bankCardPattern = bankCardPattern;
     }
 }

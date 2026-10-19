@@ -74,7 +74,16 @@ public class AiInstanceProperties {
         merged.setCustomParams(global.getCustomParams());
         merged.setTemplates(global.getTemplates());
         merged.setEmbedding(global.getEmbedding());
-        merged.setHistory(global.getHistory());
+        // HistoryProperties 深拷贝（与 ThinkingProperties 一致，避免实例配置污染全局共享对象）
+        HistoryProperties mergedHistory = new HistoryProperties();
+        if (global.getHistory() != null) {
+            mergedHistory.setType(global.getHistory().getType());
+            mergedHistory.setTtl(global.getHistory().getTtl());
+            mergedHistory.setKeyPrefix(global.getHistory().getKeyPrefix());
+            mergedHistory.setMaxMessages(global.getHistory().getMaxMessages());
+            mergedHistory.setMaxContextTokens(global.getHistory().getMaxContextTokens());
+        }
+        merged.setHistory(mergedHistory);
         merged.setSecurity(global.getSecurity());
         // 2. thinking 深拷贝后应用实例覆盖（实例覆盖只作用于本实例，不影响全局配置对象）
         ThinkingProperties mergedThinking = new ThinkingProperties();

@@ -30,23 +30,72 @@ public class AiSecurityService {
 
     private final AiSecurityProperties properties;
 
-    // ==================== PII 正则模式 ====================
+    // ==================== PII 正则模式（内置默认，可被配置覆盖）====================
 
     /** 中国大陆手机号：1 开头，第二位 3-9，共 11 位 */
-    private static final Pattern PHONE_PATTERN = Pattern.compile("(?<!\\d)1[3-9]\\d{9}(?!\\d)");
+    private static final Pattern DEFAULT_PHONE_PATTERN = Pattern.compile("(?<!\\d)1[3-9]\\d{9}(?!\\d)");
 
     /** 邮箱地址 */
-    private static final Pattern EMAIL_PATTERN = Pattern.compile(
+    private static final Pattern DEFAULT_EMAIL_PATTERN = Pattern.compile(
             "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}");
 
     /** 中国大陆身份证号：18 位（最后一位可为 X） */
-    private static final Pattern ID_CARD_PATTERN = Pattern.compile("(?<!\\d)\\d{17}[\\dXx](?!\\d)");
+    private static final Pattern DEFAULT_ID_CARD_PATTERN = Pattern.compile("(?<!\\d)\\d{17}[\\dXx](?!\\d)");
 
     /** 银行卡号：16-19 位连续数字 */
-    private static final Pattern BANK_CARD_PATTERN = Pattern.compile("(?<!\\d)\\d{16,19}(?!\\d)");
+    private static final Pattern DEFAULT_BANK_CARD_PATTERN = Pattern.compile("(?<!\\d)\\d{16,19}(?!\\d)");
+
+    /** 运行时生效的正则模式（首次访问时根据配置初始化） */
+    private volatile Pattern phonePattern;
+    private volatile Pattern emailPattern;
+    private volatile Pattern idCardPattern;
+    private volatile Pattern bankCardPattern;
 
     public AiSecurityService(AiSecurityProperties properties) {
         this.properties = properties != null ? properties : new AiSecurityProperties();
+    }
+
+    /**
+     * 解析正则模式：配置值非空则编译配置值，否则使用内置默认
+     */
+    private Pattern resolvePattern(String configured, Pattern defaultValue) {
+        if (configured != null && !configured.trim().isEmpty()) {
+            try {
+                return Pattern.compile(configured);
+            } catch (Exception e) {
+                log.warn("[AI-SECURITY] 自定义正则模式无效，使用默认模式。configured={}, error={}",
+                        configured, e.getMessage());
+            }
+        }
+        return defaultValue;
+    }
+
+    private Pattern getPhonePattern() {
+        if (phonePattern == null) {
+            phonePattern = resolvePattern(properties.getPhonePattern(), DEFAULT_PHONE_PATTERN);
+        }
+        return phonePattern;
+    }
+
+    private Pattern getEmailPattern() {
+        if (emailPattern == null) {
+            emailPattern = resolvePattern(properties.getEmailPattern(), DEFAULT_EMAIL_PATTERN);
+        }
+        return emailPattern;
+    }
+
+    private Pattern getIdCardPattern() {
+        if (idCardPattern == null) {
+            idCardPattern = resolvePattern(properties.getIdCardPattern(), DEFAULT_ID_CARD_PATTERN);
+        }
+        return idCardPattern;
+    }
+
+    private Pattern getBankCardPattern() {
+        if (bankCardPattern == null) {
+            bankCardPattern = resolvePattern(properties.getBankCardPattern(), DEFAULT_BANK_CARD_PATTERN);
+        }
+        return bankCardPattern;
     }
 
     /**
@@ -71,25 +120,40 @@ public class AiSecurityService {
         }
         String result = text;
         // 注意顺序：先处理长数字（银行卡、身份证），再处理手机号，避免短模式误匹配
-        result = replaceByMatcher(BANK_CARD_PATTERN, result, new MaskFunction() {
+        result = replaceByMatcher(getBankCardPattern(), result, new MaskFunction() {
             @Override
             public String apply(String matched) {
-                return matched.substring(0, 4) + "****" + matched.substring(matched.length() - 4);
+                // 保留前 4 后 4，中间用 * 填充；长度不足 8 时原样返回
+                int len = matched.length();
+                if (len <= 8) {
+                    return matched;
+                }
+                return matched.substring(0, 4) + repeat('*', len - 8) + matched.substring(len - 4);
             }
         });
-        result = replaceByMatcher(ID_CARD_PATTERN, result, new MaskFunction() {
+        result = replaceByMatcher(getIdCardPattern(), result, new MaskFunction() {
             @Override
             public String apply(String matched) {
-                return matched.substring(0, 4) + "**********" + matched.substring(matched.length() - 4);
+                // 保留前 4 后 4，中间用 * 填充；长度不足 8 时原样返回
+                int len = matched.length();
+                if (len <= 8) {
+                    return matched;
+                }
+                return matched.substring(0, 4) + repeat('*', len - 8) + matched.substring(len - 4);
             }
         });
-        result = replaceByMatcher(PHONE_PATTERN, result, new MaskFunction() {
+        result = replaceByMatcher(getPhonePattern(), result, new MaskFunction() {
             @Override
             public String apply(String matched) {
-                return matched.substring(0, 3) + "****" + matched.substring(7);
+                // 保留前 3 后 4，中间 ****；长度不足 7 时原样返回（无法脱敏）
+                int len = matched.length();
+                if (len <= 7) {
+                    return matched;
+                }
+                return matched.substring(0, 3) + "****" + matched.substring(len - 4);
             }
         });
-        result = replaceByMatcher(EMAIL_PATTERN, result, new MaskFunction() {
+        result = replaceByMatcher(getEmailPattern(), result, new MaskFunction() {
             @Override
             public String apply(String matched) {
                 int atIndex = matched.indexOf('@');
@@ -198,6 +262,20 @@ public class AiSecurityService {
             return "";
         }
         return text.length() > maxLen ? text.substring(0, maxLen) + "...(截断)" : text;
+    }
+
+    /**
+     * 重复字符生成掩码字符串（Java 8 兼容，不使用 String.repeat）
+     */
+    private String repeat(char c, int count) {
+        if (count <= 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(count);
+        for (int i = 0; i < count; i++) {
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     public AiSecurityProperties getProperties() {
