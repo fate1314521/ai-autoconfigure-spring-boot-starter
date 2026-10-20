@@ -40,6 +40,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClass;
@@ -353,13 +354,25 @@ public class AiAutoConfiguration {
                                            AiToolRegistry aiToolRegistry,
                                            AiCustomProperties properties,
                                            AiHistoryRepository historyRepository,
+                                           AiSecurityService aiSecurityService,
                                            ObjectProvider<ObjectMapper> objectMapper) {
         int maxIterations = properties.getAgent() != null
                 ? properties.getAgent().getMaxIterations()
                 : AiAgentExecutor.DEFAULT_MAX_ITERATIONS;
+        int toolTimeout = properties.getAgent() != null
+                ? properties.getAgent().getToolTimeout()
+                : 0;
+        int maxContextTokens = properties.getAgent() != null
+                ? properties.getAgent().getMaxContextTokens()
+                : 0;
+        int toolPoolMaxThreads = properties.getAgent() != null
+                ? properties.getAgent().getToolPoolMaxThreads()
+                : 10;
         return new AiAgentExecutor(aiClient, aiToolRegistry,
                 objectMapper.getIfAvailable(ObjectMapper::new),
-                historyRepository, maxIterations);
+                historyRepository, maxIterations, toolTimeout,
+                aiSecurityService, maxContextTokens, toolPoolMaxThreads,
+                "aiAgentExecutor");
     }
 
     /**
@@ -481,7 +494,7 @@ public class AiAutoConfiguration {
     }
 
     /**
-     * 快速失败守卫：history.type=redis 但 classpath 缺少 spring-data-redis 时，
+     * Redis 快速失败守卫：history.type=redis 但 classpath 缺少 spring-data-redis 时，
      * 启动即报出明确的依赖缺失错误（与 AiRedisHistoryConfiguration 互斥）
      */
     @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
@@ -495,5 +508,17 @@ public class AiAutoConfiguration {
             throw new IllegalStateException(
                     "[spring.ai.custom] history.type=redis 需要引入 spring-boot-starter-data-redis 依赖");
         }
+    }
+
+    /**
+     * Agent 便捷入口 Bean：提供 {@code chatAsAgent(prompt)} 简化调用，
+     * 等价于注入 {@link AiAgentExecutor} 后调用 {@code agentExecutor.chat(prompt)}。
+     * 当业务方自定义 {@link AiAgentExecutor} Bean 时，此 Bean 不创建。
+     */
+    @Bean
+    @ConditionalOnMissingBean(name = "agentChat")
+    @ConditionalOnBean(AiAgentExecutor.class)
+    public java.util.function.Function<String, String> agentChat(AiAgentExecutor agentExecutor) {
+        return agentExecutor::chat;
     }
 }

@@ -261,6 +261,7 @@ public class PgVectorStore implements AiVectorStore {
     @Override
     public int size() {
         try {
+            // 表名已在构造时 validatePgIdentifiers 校验（仅字母数字下划线），此处直接拼接安全
             String table = properties.getPgTable();
             try (Connection conn = getConnection();
                  Statement stmt = conn.createStatement();
@@ -276,6 +277,7 @@ public class PgVectorStore implements AiVectorStore {
     @Override
     public void clear() {
         try {
+            // 表名已在构造时 validatePgIdentifiers 校验，TRUNCATE 无用户输入参数
             String table = properties.getPgTable();
             try (Connection conn = getConnection();
                  Statement stmt = conn.createStatement()) {

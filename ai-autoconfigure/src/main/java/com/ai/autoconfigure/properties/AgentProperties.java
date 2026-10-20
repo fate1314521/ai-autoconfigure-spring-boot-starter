@@ -12,8 +12,24 @@ public class AgentProperties {
     /** Agent 循环最大迭代次数（防止模型陷入工具调用死循环），默认 10；0 或负数回退为 10 */
     private int maxIterations = 10;
 
-    /** 单次工具执行最大耗时毫秒数，默认 30000（超时后该次工具执行结果回传错误消息） */
+    /** 单次工具执行最大耗时毫秒数，> 0 时生效（超时后该次工具执行结果回传错误消息） */
     private int toolTimeout = 30000;
+
+    /**
+     * Agent 对话上下文最大 Token 数估算上限（启发式）。
+     * <p>每轮循环开始前，对当前消息列表做 token 预算裁剪，
+     * 防止多轮迭代后上下文无限增长导致 API 报错。
+     * 默认 0 表示不裁剪（兼容原有行为）。</p>
+     */
+    private int maxContextTokens = 0;
+
+    /**
+     * Agent 工具执行线程池最大线程数，默认 10。
+     * <p>当单次迭代中模型触发多个 tool_calls 时，并发执行工具调用；
+     * 使用有界线程池避免无上限创建线程导致资源耗尽。
+     * 设置为 0 或负数时使用默认值 10。</p>
+     */
+    private int toolPoolMaxThreads = 10;
 
     public int getMaxIterations() {
         return maxIterations;
@@ -29,5 +45,21 @@ public class AgentProperties {
 
     public void setToolTimeout(int toolTimeout) {
         this.toolTimeout = toolTimeout;
+    }
+
+    public int getMaxContextTokens() {
+        return maxContextTokens;
+    }
+
+    public void setMaxContextTokens(int maxContextTokens) {
+        this.maxContextTokens = maxContextTokens;
+    }
+
+    public int getToolPoolMaxThreads() {
+        return toolPoolMaxThreads;
+    }
+
+    public void setToolPoolMaxThreads(int toolPoolMaxThreads) {
+        this.toolPoolMaxThreads = toolPoolMaxThreads;
     }
 }

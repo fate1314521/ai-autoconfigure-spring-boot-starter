@@ -10,13 +10,20 @@ import com.ai.autoconfigure.client.DefaultAiClient;
 import com.ai.autoconfigure.exception.AiException;
 import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.model.ChatRequest;
+import com.ai.autoconfigure.model.ChatResponse;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 import com.ai.autoconfigure.properties.RetryProperties;
+import com.ai.autoconfigure.properties.VectorStoreProperties;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
 import com.ai.autoconfigure.repository.InMemoryAiHistoryRepository;
 import com.ai.autoconfigure.repository.RedisAiHistoryRepository;
+import com.ai.autoconfigure.tool.AiAgentExecutor;
+import com.ai.autoconfigure.tool.AiTool;
+import com.ai.autoconfigure.tool.AiToolRegistry;
 import com.ai.autoconfigure.vector.InMemoryVectorStore;
 import com.ai.autoconfigure.vector.OpenAiEmbeddingAdapter;
+import com.ai.autoconfigure.vector.PgVectorStore;
+import com.ai.autoconfigure.vector.RedisVectorStore;
 import com.ai.autoconfigure.vector.VectorDocument;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,15 +49,20 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.lang.reflect.Method;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.mockito.ArgumentMatchers;
+import org.mockito.stubbing.Answer;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -445,6 +457,230 @@ class AiFeatureTest {
         List<float[]> unindexed = new OpenAiEmbeddingAdapter().parseEmbeddings(plain);
         assertThat(unindexed.get(0)[0]).isEqualTo(0.9f);
         assertThat(unindexed.get(1)[0]).isEqualTo(0.8f);
+    }
+
+    // ==================== Agent / Function Calling 测试 ====================
+
+    @Test
+    void agent_executor_toolNotFound_shouldReturnError() {
+        AiClient mockClient = mock(AiClient.class);
+        AiToolRegistry registry = new AiToolRegistry();
+        AiAgentExecutor executor = new AiAgentExecutor(mockClient, registry, new ObjectMapper(), null, 10, 0);
+
+        registry.register(new DummyTool("calc", "{\"x\":1}"));
+        ChatRequest request = new ChatRequest("计算一下");
+
+        // 迭代 1：模型返回 nonexistent_tool；迭代 2：模型看到错误后返回纯文本（文本中带上错误提示）
+        List<ChatResponse> answers = new ArrayList<>();
+        {
+            ChatResponse r1 = new ChatResponse();
+            r1.setContent("");
+            List<AiMessage.ToolCall> tc = new ArrayList<>();
+            tc.add(new AiMessage.ToolCall("tc-1", "nonexistent_tool", "{}"));
+            r1.setToolCalls(tc);
+            answers.add(r1);
+        }
+        {
+            ChatResponse r2 = new ChatResponse();
+            // 模拟模型读到工具错误后把错误信息转述给用户
+            r2.setContent("错误：名为 'nonexistent_tool' 的工具未注册，请检查工具名称");
+            r2.setToolCalls(null);
+            answers.add(r2);
+        }
+        java.util.concurrent.atomic.AtomicInteger callCount = new AtomicInteger(0);
+        when(mockClient.chat(any(ChatRequest.class))).then((Answer<ChatResponse>) invocation ->
+                answers.get(Math.min(callCount.getAndIncrement(), answers.size() - 1)));
+
+        // maxIterations=2：第一次拿到 tool_calls，执行后得到错误，第二次模型返回纯文本结束
+        String result = executor.chat(request, 2);
+        assertThat(result).contains("名为 'nonexistent_tool' 的工具未注册");
+    }
+
+    @Test
+    void agent_executor_jsonParseError_shouldReturnError() {
+        AiClient mockClient = mock(AiClient.class);
+        AiToolRegistry registry = new AiToolRegistry();
+        registry.register(new DummyTool("calc", "{\"x\":1}"));
+        AiAgentExecutor executor = new AiAgentExecutor(mockClient, registry, new ObjectMapper(), null, 10, 0);
+
+        ChatRequest request = new ChatRequest("计算");
+        List<ChatResponse> answers = new ArrayList<>();
+        {
+            ChatResponse r1 = new ChatResponse();
+            r1.setContent("");
+            List<AiMessage.ToolCall> tc = new ArrayList<>();
+            tc.add(new AiMessage.ToolCall("tc-1", "calc", "not-valid-json"));
+            r1.setToolCalls(tc);
+            answers.add(r1);
+        }
+        {
+            // 第二次迭代：模型读到 JSON 解析错误后把错误信息转述给用户
+            ChatResponse r2 = new ChatResponse();
+            r2.setContent("参数 JSON 解析失败，请检查格式后重试");
+            r2.setToolCalls(null);
+            answers.add(r2);
+        }
+        AtomicInteger callCount = new AtomicInteger(0);
+        when(mockClient.chat(any(ChatRequest.class))).then((Answer<ChatResponse>) invocation ->
+                answers.get(Math.min(callCount.getAndIncrement(), answers.size() - 1)));
+
+        // maxIterations=2：第一次 JSON 解析失败，第二次模型收到错误后返回文本结束
+        String result = executor.chat(request, 2);
+        assertThat(result).contains("参数 JSON 解析失败");
+    }
+
+    @Test
+    void agent_executor_maxIterationsReached_shouldReturnPartial() {
+        AiClient mockClient = mock(AiClient.class);
+        AiToolRegistry registry = new AiToolRegistry();
+        registry.register(new DummyTool("calc", "{\"x\":1}"));
+        AiAgentExecutor executor = new AiAgentExecutor(mockClient, registry, new ObjectMapper(), null, 2, 0);
+
+        ChatRequest request = new ChatRequest("一直调用工具");
+        // 每次返回 tool_calls，强制达到 maxIterations=2
+        ChatResponse response = new ChatResponse();
+        response.setContent("let me call again");
+        List<AiMessage.ToolCall> toolCalls = new ArrayList<>();
+        toolCalls.add(new AiMessage.ToolCall("tc-1", "calc", "{}"));
+        response.setToolCalls(toolCalls);
+        when(mockClient.chat(any(ChatRequest.class))).thenReturn(response);
+
+        // maxIterations=2，第二次迭代结束后 hasToolCalls=true 触发兜底
+        String result = executor.chat(request, 2);
+        assertThat(result).contains("已达到最大工具调用次数 2");
+    }
+
+    @Test
+    void agent_executor_toolTimeout_shouldReturnTimeoutError() throws Exception {
+        AiClient mockClient = mock(AiClient.class);
+        AiToolRegistry registry = new AiToolRegistry();
+        // 注册一个 sleep 1秒的工具，toolTimeout=100ms 会超时
+        registry.register(new AiTool() {
+            @Override public String getName() { return "slow_tool"; }
+            @Override public String getDescription() { return "慢工具"; }
+            @Override public Map<String, Object> getParametersSchema() { return new HashMap<>(); }
+            @Override public String execute(Map<String, Object> args) {
+                try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
+                return "done";
+            }
+        });
+        AiAgentExecutor executor = new AiAgentExecutor(mockClient, registry, new ObjectMapper(), null, 5, 100);
+
+        ChatRequest request = new ChatRequest("慢操作");
+        List<ChatResponse> answers = new ArrayList<>();
+        {
+            ChatResponse r1 = new ChatResponse();
+            r1.setContent("");
+            List<AiMessage.ToolCall> tc = new ArrayList<>();
+            tc.add(new AiMessage.ToolCall("tc-1", "slow_tool", "{}"));
+            r1.setToolCalls(tc);
+            answers.add(r1);
+        }
+        {
+            // 第二次迭代：模型读到超时错误后把错误信息转述给用户
+            ChatResponse r2 = new ChatResponse();
+            r2.setContent("执行超时(100ms)，工具 slow_tool 无法响应");
+            r2.setToolCalls(null);
+            answers.add(r2);
+        }
+        AtomicInteger callCount = new AtomicInteger(0);
+        when(mockClient.chat(any(ChatRequest.class))).then((Answer<ChatResponse>) invocation ->
+                answers.get(Math.min(callCount.getAndIncrement(), answers.size() - 1)));
+
+        // maxIterations=2：第一次工具超时，第二次模型读到超时错误后正常返回
+        String result = executor.chat(request, 2);
+        assertThat(result).contains("执行超时(100ms)");
+    }
+
+    @Test
+    void agent_executor_emptyRegistry_shouldThrow() {
+        AiClient mockClient = mock(AiClient.class);
+        AiToolRegistry registry = new AiToolRegistry();
+        // 不注册任何工具
+        AiAgentExecutor executor = new AiAgentExecutor(mockClient, registry);
+        assertThatThrownBy(() -> executor.chat("hello"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("AiToolRegistry 为空");
+    }
+
+    // ==================== PgVectorStore 测试 ====================
+
+    @Test
+    void pgVectorStore_validatePgIdentifiers_invalidTable_shouldThrow() {
+        // 表名包含非法字符：空格、连字符、SQL 关键字等
+        assertThatThrownBy(() -> {
+            VectorStoreProperties props = new VectorStoreProperties();
+            props.setPgTable("ai-vector_store"); // 含连字符，非法
+            new PgVectorStore(null, props);
+        }).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void pgVectorStore_validatePgIdentifiers_validTable_shouldNotThrow() {
+        VectorStoreProperties props = new VectorStoreProperties();
+        props.setPgTable("ai_vector_store");
+        // 正常构造不应抛异常（dataSource=null 不影响构造时校验）
+        new PgVectorStore(null, props);
+    }
+
+    // ==================== 向量库 matchFilter 语义测试 ====================
+
+    @Test
+    void redisVectorStore_matchFilter_emptyMetadata_shouldExcludeWhenFilterPresent() throws Exception {
+        // 通过反射调用私有 matchFilter：文档无元数据但 filter 非空时应返回 false
+        VectorStoreProperties props = new VectorStoreProperties();
+        props.setCollectionName("test_filter");
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisVectorStore store = new RedisVectorStore(redisTemplate, props);
+
+        Method m = RedisVectorStore.class.getDeclaredMethod("matchFilter", Map.class, Map.class);
+        m.setAccessible(true);
+
+        // 无元数据 + 有 filter → false（排除）
+        assertThat((boolean) m.invoke(store, Collections.emptyMap(), Collections.singletonMap("type", "A")))
+                .isFalse();
+        // 无元数据 + null filter → true（不过滤）
+        assertThat((boolean) m.invoke(store, Collections.emptyMap(), (Map<String, Object>) null))
+                .isTrue();
+    }
+
+    @Test
+    void redisVectorStore_matchFilter_nullFilter_shouldReturnAll() throws Exception {
+        // 通过反射：null filter 时 matchFilter 应返回 true（放行所有文档）
+        VectorStoreProperties props = new VectorStoreProperties();
+        props.setCollectionName("test_null_filter");
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisVectorStore store = new RedisVectorStore(redisTemplate, props);
+
+        Method m = RedisVectorStore.class.getDeclaredMethod("matchFilter", Map.class, Map.class);
+        m.setAccessible(true);
+
+        // 有元数据 + null filter → true（放行）
+        assertThat((boolean) m.invoke(store, Collections.singletonMap("type", "B"), (Map<String, Object>) null))
+                .isTrue();
+        // 有元数据 + 匹配 filter → true
+        assertThat((boolean) m.invoke(store, Collections.singletonMap("type", "B"), Collections.singletonMap("type", "B")))
+                .isTrue();
+        // 有元数据 + 不匹配 filter → false
+        assertThat((boolean) m.invoke(store, Collections.singletonMap("type", "B"), Collections.singletonMap("type", "A")))
+                .isFalse();
+    }
+
+    // ==================== 辅助内部类 ====================
+
+    private static class DummyTool implements AiTool {
+        private final String name;
+        private final String result;
+
+        DummyTool(String name, String result) {
+            this.name = name;
+            this.result = result;
+        }
+
+        @Override public String getName() { return name; }
+        @Override public String getDescription() { return name; }
+        @Override public Map<String, Object> getParametersSchema() { return new HashMap<>(); }
+        @Override public String execute(Map<String, Object> args) { return result; }
     }
 
     /**

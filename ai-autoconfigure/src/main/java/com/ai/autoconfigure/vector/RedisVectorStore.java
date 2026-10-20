@@ -156,8 +156,16 @@ public class RedisVectorStore implements AiVectorStore {
 
     // ==================== 工具方法 ====================
 
-    /** 元数据过滤（全部键值对匹配） */
+    /**
+     * 元数据过滤（全部键值对匹配）
+     * <p>语义说明：当文档元数据为空但 filter 非空时返回 false（排除该文档）。
+     * 这是合理的默认行为：若业务要求按元数据字段过滤，没有该字段的文档不应出现在结果中。</p>
+     */
     private boolean matchFilter(Map<String, Object> metadata, Map<String, Object> filter) {
+        // null 或空 filter 表示不过滤，直接放行
+        if (filter == null || filter.isEmpty()) {
+            return true;
+        }
         if (metadata == null || metadata.isEmpty()) {
             return false;
         }

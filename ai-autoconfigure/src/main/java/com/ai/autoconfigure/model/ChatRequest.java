@@ -48,9 +48,6 @@ public class ChatRequest {
     /** 自定义参数，透传到请求体顶层（覆盖全局 custom-params 中的同名键） */
     private Map<String, Object> extraParams;
 
-    /** 扩展参数（透传给模型API的额外字段） */
-    private List<AiMessage> messages;
-
     /** 断点续传的最后事件 ID（SSE Last-Event-ID），非空时服务端尝试从该事件之后继续推送 */
     private String lastEventId;
 
@@ -178,14 +175,6 @@ public class ChatRequest {
 
     public void setExtraParams(Map<String, Object> extraParams) {
         this.extraParams = extraParams;
-    }
-
-    public List<AiMessage> getMessages() {
-        return messages;
-    }
-
-    public void setMessages(List<AiMessage> messages) {
-        this.messages = messages;
     }
 
     public String getLastEventId() {

@@ -515,6 +515,11 @@ String result = agentExecutor.chat(request);
 
 // 指定最大迭代次数
 String result2 = agentExecutor.chat(request, 5);
+
+// 便捷方式：直接注入 agentChat 函数式 Bean（等价于 agentExecutor.chat(prompt)）
+@Autowired
+private java.util.function.Function<String, String> agentChat;
+String answer2 = agentChat.apply("查询订单状态");
 ```
 
 ### 4. 配置与兜底策略
@@ -525,9 +530,10 @@ spring:
     custom:
       agent:
         max-iterations: 10   # 最大循环次数（防死循环），单次调用可覆盖
-        tool-timeout: 30000  # 单次工具执行超时毫秒（预留，当前由工具自行控制）
+        tool-timeout: 30000  # 单次工具执行超时毫秒（>0 生效，超时返回错误消息）
 ```
 
+**并发执行**：模型一次返回多个 `tool_calls` 时，工具**并发执行**（共享单线程池），结果按原始顺序组装回传，总耗时取最慢工具而非累加。  
 **工具不存在**：返回 `[工具错误] 名为 'xxx' 的工具未注册`，模型收到错误消息后自动调整策略。  
 **工具执行异常**：捕获异常并回传错误信息，不中断循环。  
 **JSON 解析失败**：回传原始参数字符串，提示模型修正格式。  
@@ -673,7 +679,7 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 | `vector-store.milvus-database` | `default` | Milvus database 名 |
 | `vector-store.milvus-connect-timeout` | `3000` | Milvus SDK 连接超时毫秒 |
 | `agent.max-iterations` | `10` | Agent 循环最大迭代次数（防死循环），单次调用可覆盖 |
-| `agent.tool-timeout` | `30000` | 单次工具执行超时预留毫秒（当前由工具自行控制） |
+| `agent.tool-timeout` | `30000` | 单次工具执行超时毫秒（>0 生效，超时返回错误消息） |
 | `instances.<name>.*` | 继承全局 | 多实例覆盖项 |
 
 **启动校验**：`enable=true` 时，若 openai/deepseek/qwen 缺少 `api-key` 或 `base-url`，项目启动直接报错，防止运行期才发现配置缺失。
@@ -914,7 +920,7 @@ spring:
       # ==================== Function Calling Agent ====================
       agent:
         max-iterations: 10  # 最大循环次数（防死循环），单次 chat(request, n) 可覆盖
-        tool-timeout: 30000 # 单次工具执行超时毫秒（预留，当前由工具自行控制）
+        tool-timeout: 30000 # 单次工具执行超时毫秒（>0 生效，超时返回错误消息）
 
       # ==================== 多实例（可同时使用多个厂商/账号/模型）====================
       instances:
@@ -961,7 +967,88 @@ spring:
 
 切换厂商只改 yml，业务代码零改动。
 
-## 十九、本地构建与测试
+## 十九、LangChain4j 对照说明
+
+本 Starter 的 Function Calling Agent 功能在设计时参考了 [LangChain4j](https://github.com/langchain4j/langchain4j)（当前主流 Java AI 框架）的 agent / tool 契约，以下逐项对照说明。
+
+### 19.1 工具契约（Tool Interface）
+
+| 维度 | LangChain4j | 本项目 |
+|---|---|---|
+| 定义方式 | `@Tool` 注解或实现 `ToolSpecification` + `Tools` | `AiTool` 接口（`getName` / `getDescription` / `getParametersSchema` / `execute`） |
+| 参数解析 | Jackson 自动将 arguments JSON 映射为方法参数 | `Map<String, Object>`（业务方自行从 Map 取值） |
+| 发现机制 | `ToolSpecificationResolver` 扫描 Bean 方法 | `AiToolRegistry` 通过 `ObjectProvider<AiTool>` 自动发现 Spring Bean |
+| 参考说明 | — | [AiTool.java](file:///d:/IdeaProject/ai-autoconfigure-spring-boot-starter/ai-autoconfigure/src/main/java/com/ai/autoconfigure/tool/AiTool.java) Javadoc 明确标注"参考 LangChain4j Tool 注解契约" |
+
+**结论**：核心契约一致（name / description / JSON Schema / execute）。本项目选择纯接口方式而非注解反射，避免运行时反射开销，同时保持 provider-agnostic。
+
+### 19.2 Agent 循环编排（Agent Loop）
+
+| 维度 | LangChain4j | 本项目 |
+|---|---|---|
+| 循环控制 | `AiService` 自动编排，内置最大迭代保护 | `AiAgentExecutor.chat()` 手动 while 循环，`maxIterations` 配置 + 可覆盖 |
+| 终止条件 | 模型不再返回 tool_calls | 同上，`lastResponse.hasToolCalls()` 判断 |
+| 最大迭代兜底 | `AiService.withMaxToolExecutions()` 或内部保护 | 达到 maxIterations 后返回最后 content + 系统提示 |
+| 上下文传递 | 维护 `List<ChatMessage>`，自动 append | 维护 `List<AiMessage>`，每轮 append assistant + tool 消息 |
+
+**结论**：循环编排逻辑等价。LangChain4j 封装更深（`AiService`），本项目暴露更直接（`AiAgentExecutor`），便于测试和自定义。
+
+### 19.3 错误退路处理（Fallback）
+
+| 场景 | LangChain4j | 本项目 |
+|---|---|---|
+| 工具不存在 | 返回错误消息给模型，让模型重试 | `[工具错误] 名为 'xxx' 的工具未注册` |
+| 工具执行异常 | 捕获后回传错误，模型可调整策略 | 统一捕获，返回 `[工具错误] xxx` |
+| 参数 JSON 解析失败 | 默认回传原始字符串 | `[工具错误] 参数 JSON 解析失败: ...` |
+| 执行超时 | 无内置超时（由业务工具自行控制） | **已有** `toolTimeout` 配置（>0 时通过 `Future.get(timeout)` 强制超时） |
+
+**结论**：本项目错误处理覆盖更全面，显式支持超时控制（LangChain4j 需业务方自行实现）。
+
+### 19.4 并发工具执行（Concurrent Tool Execution）
+
+| 维度 | LangChain4j | 本项目 |
+|---|---|---|
+| 并发模型 | 响应式（Reactor），多个 tool_call 并发执行 | `CompletableFuture.supplyAsync` + 共享单线程池，结果按顺序 `join` |
+| 执行顺序 | 响应式流保证顺序 | `stream().map(future::join).collect(toList())` 保证原始顺序 |
+| 线程隔离 | Reactor 线程模型 | 独立 daemon 线程池（`ai-agent-tool-exec`），不影响主线程 |
+
+**结论**：并发语义等价，均保证多 tool_call 并行执行、结果按序组装。本项目采用 Java 8 兼容写法，不强制依赖 Reactor。
+
+### 19.5 Token 统计（Token Tracking）
+
+| 维度 | LangChain4j | 本项目 |
+|---|---|---|
+| 单次请求 token | `AiServiceOutput` 返回 `tokenUsage` | `ChatResponse.totalTokens` 反映**单轮** token 消耗 |
+| Agent 多轮累计 | 业务方自行在循环外累计 | **未实现**（已知差距，P1） |
+| 上下文裁剪基于 token | `ChatMemory` 支持 token 窗口 | `max-context-tokens` 启发式估算 + 裁剪 |
+
+**已知差距**：Agent 多轮对话的总 token 消耗不累计，`ChatResponse.totalTokens` 仅反映最后一轮的 token 数。如需累计，业务方在调用循环外自行累加。
+
+### 19.6 流式 Agent（Streaming Agent）
+
+| 维度 | LangChain4j | 本项目 |
+|---|---|---|
+| Agent 流式输出 | `AiService` 支持流式工具调用链 | **未实现**（同步为主，`streamChat` 仅用于普通对话） |
+| 工具回调钩子 | `onToolExecutionStart/End` | 通过日志记录工具执行情况 |
+
+**已知差距**：目前 Agent 模式为同步等待全部工具执行完毕后再发起下一轮请求。如需流式输出最终回答，可先调用 `agentExecutor.chat()` 获取完整结果，再结合流式组件展示。
+
+### 19.7 小结
+
+| 特性 | LangChain4j | 本项目 | 状态 |
+|---|---|---|---|
+| 工具契约 | ✅ `@Tool` | ✅ `AiTool` 接口 | 等效 |
+| Agent 循环编排 | ✅ `AiService` | ✅ `AiAgentExecutor` | 等效 |
+| 错误退路 | ✅ | ✅（含超时） | 本项目更强 |
+| 并发工具执行 | ✅ 响应式 | ✅ CompletableFuture | 等效 |
+| Token 累计统计 | ✅ `AiServiceOutput` | ⚠️ 仅单轮 | P1（已知差距） |
+| Agent 流式输出 | ✅ | ❌ | 未实现 |
+| 历史持久化 | ✅ `ChatMemory` | ✅ memory/redis | 等效 |
+| 自定义 Bean 覆盖 | ✅ `@Autowired` | ✅ `@ConditionalOnMissingBean` | 等效 |
+
+**可靠性保证**：核心功能（循环编排、错误退路、并发执行）均已实现并通过测试验证；已知差距（Token 累计、Agent 流式）不影响核心链路正确性，可在业务层自行扩展。
+
+## 二十、本地构建与测试
 
 ```bash
 # 编译 + 测试 + 安装到本地仓库

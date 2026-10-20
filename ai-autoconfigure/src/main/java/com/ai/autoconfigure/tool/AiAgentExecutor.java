@@ -6,6 +6,8 @@ import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.model.ChatResponse;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
+import com.ai.autoconfigure.security.AiSecurityService;
+import com.ai.autoconfigure.util.AiTokenCounter;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -16,6 +18,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 /**
  * AI Agent 循环执行器（function calling 场景）
@@ -45,31 +49,101 @@ public class AiAgentExecutor {
     private final AiToolRegistry toolRegistry;
     private final ObjectMapper objectMapper;
     private final AiHistoryRepository historyRepository;
+    private final AiSecurityService securityService;
 
     /** 默认最大迭代次数（构造时注入，业务方可通过构造 ChatRequest 覆盖） */
     private final int defaultMaxIterations;
 
+    /** 单次工具执行超时毫秒数，<= 0 表示不限制 */
+    private final int toolTimeout;
+
+    /** Agent 上下文最大 Token 数估算上限（启发式）。
+     * > 0 时每轮循环开始前对消息列表做裁剪，默认 0 表示不裁剪。 */
+    private final int maxContextTokens;
+
+    /** Agent 工具执行线程池最大线程数，默认 10。
+     * 使用有界 ThreadPoolExecutor 避免无上限创建线程导致资源耗尽。 */
+    private final int toolPoolMaxThreads;
+
+    /** Agent 实例名称，用于线程命名，便于多实例场景下区分日志来源。 */
+    private final String instanceName;
+
+    /**
+     * 工具执行线程池（daemon 线程，避免阻止 JVM 退出）。
+     * 使用有界 ThreadPoolExecutor：core=max，allowCoreThreadTimeout=true，
+     * 队列采用 LinkedBlockingQueue（容量 = maxThreads），实现公平调度。
+     */
+    private volatile ExecutorService toolExecutor;
+
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry) {
-        this(aiClient, toolRegistry, new ObjectMapper(), null, DEFAULT_MAX_ITERATIONS);
+        this(aiClient, toolRegistry, new ObjectMapper(), null, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default");
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry, ObjectMapper objectMapper) {
-        this(aiClient, toolRegistry, objectMapper, null, DEFAULT_MAX_ITERATIONS);
+        this(aiClient, toolRegistry, objectMapper, null, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default");
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository) {
-        this(aiClient, toolRegistry, objectMapper, historyRepository, DEFAULT_MAX_ITERATIONS);
+        this(aiClient, toolRegistry, objectMapper, historyRepository, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default");
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository,
                            int defaultMaxIterations) {
+        this(aiClient, toolRegistry, objectMapper, historyRepository, defaultMaxIterations, 0, null, 0, 10, "default");
+    }
+
+    public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
+                           ObjectMapper objectMapper, AiHistoryRepository historyRepository,
+                           int defaultMaxIterations, int toolTimeout) {
+        this(aiClient, toolRegistry, objectMapper, historyRepository,
+                defaultMaxIterations, toolTimeout, null, 0, 10, "default");
+    }
+
+    public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
+                           ObjectMapper objectMapper, AiHistoryRepository historyRepository,
+                           int defaultMaxIterations, int toolTimeout,
+                           AiSecurityService securityService, int maxContextTokens,
+                           int toolPoolMaxThreads, String instanceName) {
         this.aiClient = aiClient;
         this.toolRegistry = toolRegistry;
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
         this.historyRepository = historyRepository;
+        this.securityService = securityService;
         this.defaultMaxIterations = defaultMaxIterations > 0 ? defaultMaxIterations : DEFAULT_MAX_ITERATIONS;
+        this.toolTimeout = toolTimeout > 0 ? toolTimeout : 0;
+        this.maxContextTokens = maxContextTokens;
+        this.toolPoolMaxThreads = toolPoolMaxThreads > 0 ? toolPoolMaxThreads : 10;
+        this.instanceName = (instanceName != null && !instanceName.isEmpty()) ? instanceName : "default";
+    }
+
+    /**
+     * 懒获取工具执行线程池（daemon 线程，支持多工具并行执行）。
+     * 使用有界 ThreadPoolExecutor：corePoolSize = maxThreads，
+     * maximumPoolSize = maxThreads，队列容量 = maxThreads（LinkedBlockingQueue），
+     * allowCoreThreadTimeOut = true，避免无上限创建线程导致资源耗尽。
+     */
+    private ExecutorService getToolExecutor() {
+        if (toolExecutor == null) {
+            synchronized (this) {
+                if (toolExecutor == null) {
+                    final int poolMax = toolPoolMaxThreads;
+                    final String threadNamePrefix = "ai-agent-tool-exec-" + instanceName;
+                    java.util.concurrent.ThreadFactory factory = r -> {
+                        Thread t = new Thread(r, threadNamePrefix);
+                        t.setDaemon(true);
+                        return t;
+                    };
+                    toolExecutor = new ThreadPoolExecutor(
+                            poolMax, poolMax,
+                            60L, TimeUnit.SECONDS,
+                            new LinkedBlockingQueue<>(poolMax),
+                            factory);
+                }
+            }
+        }
+        return toolExecutor;
     }
 
     /**
@@ -107,6 +181,15 @@ public class AiAgentExecutor {
         // 注入注册表全部工具定义到请求
         request.setTools(toolRegistry.toToolDefinitions());
 
+        // 安全检查：越狱检测 + PII 脱敏（与安全服务联动，不影响主流程）
+        String originalPrompt = request.getPrompt();
+        String sanitizedPrompt = securityService != null ? securityService.sanitize(originalPrompt) : originalPrompt;
+        if (sanitizedPrompt != null && !sanitizedPrompt.equals(originalPrompt)) {
+            securityService.audit(request.getSessionId(), "AGENT_REQUEST_PII_MASKED",
+                    "agent 入口 prompt 已脱敏后处理");
+        }
+        request.setPrompt(sanitizedPrompt);
+
         // 工作消息列表（clone 历史 + user 输入）— history 可能为 null，用防御性副本
         List<AiMessage> history = request.getHistory();
         List<AiMessage> messages = new ArrayList<>(
@@ -118,6 +201,11 @@ public class AiAgentExecutor {
         while (iteration < maxIterations) {
             iteration++;
             log.debug("[AI-AGENT] 迭代 #{} 开始, 当前消息数={}", iteration, messages.size());
+
+            // Token 预算裁剪：防止多轮迭代后上下文无限增长
+            if (maxContextTokens > 0) {
+                trimMessages(messages, maxContextTokens);
+            }
 
             // 构建本轮 ChatRequest
             ChatRequest loopRequest = new ChatRequest();
@@ -150,14 +238,26 @@ public class AiAgentExecutor {
                 return lastResponse.getContent();
             }
 
-            // 执行所有 tool_calls
+            // 并发执行所有 tool_calls，结果按原始顺序排列
             List<AiMessage.ToolCall> toolCalls = lastResponse.getToolCalls();
             log.info("[AI-AGENT] 迭代 #{} 触发工具调用: {} 个", iteration, toolCalls.size());
-            for (AiMessage.ToolCall tc : toolCalls) {
-                String toolResult = executeToolCall(tc);
-                AiMessage toolMsg = AiMessage.tool(tc.getId(), toolResult);
+
+            List<CompletableFuture<AiMessage>> futures = toolCalls.stream()
+                    .map(tc -> CompletableFuture.supplyAsync(
+                            () -> {
+                                String result = executeToolCall(tc, toolTimeout);
+                                return AiMessage.tool(tc.getId(), result);
+                            },
+                            getToolExecutor()
+                    ))
+                    .collect(Collectors.toList());
+
+            List<AiMessage> toolMessages = futures.stream()
+                    .map(CompletableFuture::join)
+                    .collect(Collectors.toList());
+
+            for (AiMessage toolMsg : toolMessages) {
                 messages.add(toolMsg);
-                // 持久化 tool 结果消息
                 persistIfNeeded(request.getSessionId(), toolMsg);
             }
         }
@@ -174,8 +274,11 @@ public class AiAgentExecutor {
 
     /**
      * 执行单个 tool_call，返回结果文本（含退路处理）
+     *
+     * @param tc          工具调用信息
+     * @param toolTimeout 单次工具执行超时毫秒数（<= 0 表示不限制）
      */
-    private String executeToolCall(AiMessage.ToolCall tc) {
+    private String executeToolCall(AiMessage.ToolCall tc, int toolTimeout) {
         AiTool tool = toolRegistry.getTool(tc.getName());
         if (tool == null) {
             log.warn("[AI-AGENT] 工具不存在: name={}", tc.getName());
@@ -198,22 +301,59 @@ public class AiAgentExecutor {
                     + "，原始参数: " + tc.getArguments();
         }
 
-        // 执行工具
+        // 执行工具（支持超时控制）
+        if (toolTimeout > 0) {
+            return executeToolWithTimeout(tool, args, tc, toolTimeout);
+        }
+        return executeToolWithoutTimeout(tool, args, tc);
+    }
+
+    /** 带超时的工具执行：通过 Future.get(timeout) 实现，Java 8 兼容 */
+    private String executeToolWithTimeout(AiTool tool, Map<String, Object> args,
+                                           AiMessage.ToolCall tc, int timeoutMs) {
+        Future<String> future = getToolExecutor().submit(() -> tool.execute(args));
+        try {
+            String result = future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            log.info("[AI-AGENT] 工具执行成功: name={}, args={}, result 长度={}",
+                    tc.getName(), tc.getArguments(), result != null ? result.length() : 0);
+            return result != null ? result : "";
+        } catch (TimeoutException te) {
+            future.cancel(true);
+            log.warn("[AI-AGENT] 工具执行超时: name={}, timeoutMs={}, args={}",
+                    tc.getName(), timeoutMs, tc.getArguments());
+            return "[工具错误] 执行超时(" + timeoutMs + "ms): " + tc.getName();
+        } catch (Exception e) {
+            log.warn("[AI-AGENT] 工具执行异常: name={}, error={}", tc.getName(), e.getMessage());
+            return handleToolExecutionError(tc, e);
+        }
+    }
+
+    /** 无超时约束的工具执行（同步调用） */
+    private String executeToolWithoutTimeout(AiTool tool, Map<String, Object> args,
+                                              AiMessage.ToolCall tc) {
         try {
             String result = tool.execute(args);
             log.info("[AI-AGENT] 工具执行成功: name={}, args={}, result 长度={}",
                     tc.getName(), tc.getArguments(), result != null ? result.length() : 0);
             return result != null ? result : "";
         } catch (AiException ae) {
-            // AI 相关异常（如连接超时）
             log.warn("[AI-AGENT] 工具执行失败(AI): name={}, error={}", tc.getName(), ae.getMessage());
             return "[工具错误] " + ae.getMessage();
         } catch (Exception e) {
-            // 业务异常（如网络请求失败、数据不存在）
             log.warn("[AI-AGENT] 工具执行失败: name={}, args={}, error={}",
                     tc.getName(), tc.getArguments(), e.getMessage());
-            return "[工具错误] " + e.getClass().getSimpleName() + ": " + e.getMessage();
+            return handleToolExecutionError(tc, e);
         }
+    }
+
+    /** 统一处理工具执行异常，返回错误提示文本 */
+    private String handleToolExecutionError(AiMessage.ToolCall tc, Exception e) {
+        if (e instanceof AiException) {
+            return "[工具错误] " + e.getMessage();
+        }
+        // 包装非 AI 异常（业务/网络/数据异常等）
+        String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        return "[工具错误] " + msg;
     }
 
     /**
@@ -230,5 +370,37 @@ public class AiAgentExecutor {
             log.warn("[AI-AGENT] 历史持久化失败(忽略): role={}, error={}",
                     message.getRole(), e.getMessage());
         }
+    }
+
+    /**
+     * Token 预算裁剪：当消息列表总 token 数超过 maxContextTokens 时，
+     * 从最旧的非 system 消息开始逐条丢弃，直至低于预算。
+     * <p>system 消息始终保留，当前 user 输入不计入历史（在 messages 中作为最后一条）。</p>
+     *
+     * @param messages       工作消息列表（原地修改）
+     * @param maxContextTokens 最大 token 预算（>0 时生效）
+     */
+    private void trimMessages(List<AiMessage> messages, int maxContextTokens) {
+        int totalTokens = AiTokenCounter.estimate(messages);
+        if (totalTokens <= maxContextTokens) {
+            return;
+        }
+        // 从最旧的非 system 消息开始逐条丢弃（保留末尾的 system 和当前用户输入）
+        while (totalTokens > maxContextTokens && messages.size() > 1) {
+            int removeIndex = -1;
+            for (int i = 0; i < messages.size(); i++) {
+                if (!"system".equals(messages.get(i).getRole())) {
+                    removeIndex = i;
+                    break;
+                }
+            }
+            if (removeIndex < 0) {
+                break; // 仅剩 system 消息，不可丢弃
+            }
+            AiMessage removed = messages.remove(removeIndex);
+            totalTokens -= AiTokenCounter.estimate(removed);
+        }
+        log.debug("[AI-AGENT] token 裁剪完成: messages={}, tokens≈{}", messages.size(),
+                AiTokenCounter.estimate(messages));
     }
 }
