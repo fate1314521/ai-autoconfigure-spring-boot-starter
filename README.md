@@ -531,9 +531,11 @@ spring:
       agent:
         max-iterations: 10   # 最大循环次数（防死循环），单次调用可覆盖
         tool-timeout: 30000  # 单次工具执行超时毫秒（>0 生效，超时返回错误消息）
+        max-context-tokens: 0 # Agent 对话上下文最大 Token 数估算上限，>0 时每轮循环前触发裁剪（默认 0 不裁剪）
+        tool-pool-max-threads: 10 # Agent 工具执行线程池最大线程数（有界 ThreadPoolExecutor，默认 10）
 ```
 
-**并发执行**：模型一次返回多个 `tool_calls` 时，工具**并发执行**（共享单线程池），结果按原始顺序组装回传，总耗时取最慢工具而非累加。  
+**并发执行**：模型一次返回多个 `tool_calls` 时，工具**并发执行**（共享有界线程池 `ThreadPoolExecutor`，最大线程数由 `tool-pool-max-threads` 控制），结果按原始顺序组装回传，总耗时取最慢工具而非累加。  
 **工具不存在**：返回 `[工具错误] 名为 'xxx' 的工具未注册`，模型收到错误消息后自动调整策略。  
 **工具执行异常**：捕获异常并回传错误信息，不中断循环。  
 **JSON 解析失败**：回传原始参数字符串，提示模型修正格式。  
@@ -544,6 +546,8 @@ spring:
 ## 十、安全审计（PII 脱敏与越狱拦截）
 
 提供请求/响应全链路安全能力，由 `spring.ai.custom.security.*` 配置控制，**默认关闭脱敏与拦截，仅保留审计日志**：
+
+> **Agent 循环入口同步受保护**：`AiAgentExecutor.chat()` 在每轮对话开始前同样调用 `securityService.sanitize()` 对 prompt 做越狱检测与 PII 脱敏，并通过 `audit()` 记录审计日志，确保 Agent 多轮交互的安全边界与单次对话一致。
 
 ```yaml
 spring:
@@ -680,6 +684,8 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 | `vector-store.milvus-connect-timeout` | `3000` | Milvus SDK 连接超时毫秒 |
 | `agent.max-iterations` | `10` | Agent 循环最大迭代次数（防死循环），单次调用可覆盖 |
 | `agent.tool-timeout` | `30000` | 单次工具执行超时毫秒（>0 生效，超时返回错误消息） |
+| `agent.max-context-tokens` | `0` | Agent 对话上下文最大 Token 数估算上限（>0 时每轮循环前触发裁剪，默认 0 不裁剪，防止多轮迭代上下文无限增长） |
+| `agent.tool-pool-max-threads` | `10` | Agent 工具执行线程池最大线程数（有界 ThreadPoolExecutor，避免无上限创建线程导致资源耗尽） |
 | `instances.<name>.*` | 继承全局 | 多实例覆盖项 |
 
 **启动校验**：`enable=true` 时，若 openai/deepseek/qwen 缺少 `api-key` 或 `base-url`，项目启动直接报错，防止运行期才发现配置缺失。
@@ -919,8 +925,10 @@ spring:
 
       # ==================== Function Calling Agent ====================
       agent:
-        max-iterations: 10  # 最大循环次数（防死循环），单次 chat(request, n) 可覆盖
-        tool-timeout: 30000 # 单次工具执行超时毫秒（>0 生效，超时返回错误消息）
+        max-iterations: 10            # 最大循环次数（防死循环），单次 chat(request, n) 可覆盖
+        tool-timeout: 30000           # 单次工具执行超时毫秒（>0 生效，超时返回错误消息）
+        max-context-tokens: 0         # Agent 对话上下文最大 Token 估算上限（>0 时每轮裁剪，默认 0 不裁剪）
+        tool-pool-max-threads: 10     # 工具执行线程池最大线程数（有界 ThreadPoolExecutor，默认 10）
 
       # ==================== 多实例（可同时使用多个厂商/账号/模型）====================
       instances:
@@ -1008,9 +1016,9 @@ spring:
 
 | 维度 | LangChain4j | 本项目 |
 |---|---|---|
-| 并发模型 | 响应式（Reactor），多个 tool_call 并发执行 | `CompletableFuture.supplyAsync` + 共享单线程池，结果按顺序 `join` |
+| 并发模型 | 响应式（Reactor），多个 tool_call 并发执行 | `CompletableFuture.supplyAsync` + 有界 `ThreadPoolExecutor`（`core=maxThreads`，队列容量 `maxThreads`），结果按顺序 `join` |
 | 执行顺序 | 响应式流保证顺序 | `stream().map(future::join).collect(toList())` 保证原始顺序 |
-| 线程隔离 | Reactor 线程模型 | 独立 daemon 线程池（`ai-agent-tool-exec`），不影响主线程 |
+| 线程隔离 | Reactor 线程模型 | 独立 daemon 线程池（线程名 `ai-agent-tool-exec-{instanceName}`），不影响主线程；`tool-pool-max-threads` 配置线程上限 |
 
 **结论**：并发语义等价，均保证多 tool_call 并行执行、结果按序组装。本项目采用 Java 8 兼容写法，不强制依赖 Reactor。
 
@@ -1020,7 +1028,7 @@ spring:
 |---|---|---|
 | 单次请求 token | `AiServiceOutput` 返回 `tokenUsage` | `ChatResponse.totalTokens` 反映**单轮** token 消耗 |
 | Agent 多轮累计 | 业务方自行在循环外累计 | **未实现**（已知差距，P1） |
-| 上下文裁剪基于 token | `ChatMemory` 支持 token 窗口 | `max-context-tokens` 启发式估算 + 裁剪 |
+| 上下文裁剪基于 token | `ChatMemory` 支持 token 窗口 | `max-context-tokens` 启发式估算 + 循环内每轮裁剪（Agent + History 双向裁剪） |
 
 **已知差距**：Agent 多轮对话的总 token 消耗不累计，`ChatResponse.totalTokens` 仅反映最后一轮的 token 数。如需累计，业务方在调用循环外自行累加。
 
