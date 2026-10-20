@@ -16,9 +16,15 @@ import com.ai.autoconfigure.repository.RedisAiHistoryRepository;
 import com.ai.autoconfigure.security.AiSecurityService;
 import com.ai.autoconfigure.template.AiPromptTemplateRegistry;
 import com.ai.autoconfigure.template.PromptTemplate;
+import com.ai.autoconfigure.tool.AiAgentExecutor;
+import com.ai.autoconfigure.tool.AiTool;
+import com.ai.autoconfigure.tool.AiToolRegistry;
 import com.ai.autoconfigure.vector.AiEmbeddingAdapter;
 import com.ai.autoconfigure.vector.AiVectorStore;
 import com.ai.autoconfigure.vector.InMemoryVectorStore;
+import com.ai.autoconfigure.vector.MilvusVectorStore;
+import com.ai.autoconfigure.vector.PgVectorStore;
+import com.ai.autoconfigure.vector.RedisVectorStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.hc.client5.http.auth.AuthScope;
 import org.apache.hc.client5.http.auth.UsernamePasswordCredentials;
@@ -159,13 +165,135 @@ public class AiAutoConfiguration {
     }
 
     /**
-     * 向量存储：默认内存实现（余弦相似度检索），业务可实现 AiVectorStore
-     * 对接 Milvus / Pinecone / pgvector 等向量数据库并注册 Bean 覆盖
+     * 向量存储：默认内存实现（余弦相似度检索）。
+     * <p>当 {@code spring.ai.custom.vector-store.type} 未配置或为 memory 时创建，
+     * 外部存储（redis/pgvector/milvus）由各自子条件配置类在 type 匹配时创建（互斥）。</p>
      */
     @Bean
     @ConditionalOnMissingBean(AiVectorStore.class)
+    @ConditionalOnProperty(prefix = "spring.ai.custom.vector-store", name = "type",
+            havingValue = "memory", matchIfMissing = true)
     public AiVectorStore aiVectorStore() {
         return new InMemoryVectorStore();
+    }
+
+    // ==================== 外部向量存储条件配置（与 memory 互斥） ====================
+
+    /**
+     * Redis 向量存储：type=redis 且 classpath 存在 Spring Data Redis 时创建。
+     */
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(StringRedisTemplate.class)
+    @ConditionalOnProperty(prefix = "spring.ai.custom.vector-store", name = "type",
+            havingValue = "redis", matchIfMissing = false)
+    static class AiVectorStoreRedisConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean(AiVectorStore.class)
+        public AiVectorStore aiRedisVectorStore(AiCustomProperties properties,
+                                                ObjectProvider<StringRedisTemplate> redisTemplate) {
+            StringRedisTemplate template = redisTemplate.getIfAvailable();
+            if (template == null) {
+                throw new IllegalStateException(
+                        "[spring.ai.custom] vector-store.type=redis 需要引入 spring-boot-starter-data-redis 并配置 Redis 连接");
+            }
+            return new RedisVectorStore(template, properties.getVectorStore());
+        }
+    }
+
+    /**
+     * Redis 向量存储缺失依赖守卫：type=redis 但 classpath 无 Spring Data Redis 时快速失败。
+     */
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+    @ConditionalOnMissingClass("org.springframework.data.redis.core.StringRedisTemplate")
+    @ConditionalOnProperty(prefix = "spring.ai.custom.vector-store", name = "type",
+            havingValue = "redis", matchIfMissing = false)
+    static class AiVectorStoreRedisMissingDependencyGuard {
+        @Bean
+        public Object aiVectorStoreRedisMissingDependencyGuard() {
+            throw new IllegalStateException(
+                    "[spring.ai.custom] vector-store.type=redis 需要引入 spring-boot-starter-data-redis 依赖");
+        }
+    }
+
+    /**
+     * PGVector 向量存储：type=pgvector 且 classpath 存在 JDBC DataSource 时创建。
+     * <p>同时兼容 Boot 2（javax.sql.DataSource）和 Boot 3（jakarta.sql.DataSource），
+     * Bean 方法参数用 ObjectProvider<Object> + 运行时反射判断，避免编译期强绑定。</p>
+     */
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(prefix = "spring.ai.custom.vector-store", name = "type",
+            havingValue = "pgvector", matchIfMissing = false)
+    static class AiVectorStorePgConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean(AiVectorStore.class)
+        @ConditionalOnClass(name = {"javax.sql.DataSource", "jakarta.sql.DataSource"})
+        public AiVectorStore aiPgVectorStore(AiCustomProperties properties,
+                                             ObjectProvider<Object> dataSource) {
+            Object ds = dataSource.getIfAvailable();
+            if (ds == null || !hasGetConnection(ds)) {
+                throw new IllegalStateException(
+                        "[spring.ai.custom] vector-store.type=pgvector 需要配置 DataSource Bean（引入 spring-boot-starter-jdbc + 数据库驱动 + pgvector 扩展）");
+            }
+            return new PgVectorStore(ds, properties.getVectorStore());
+        }
+
+        /** 通用判断：对象是否有 getConnection() 方法（Data 源标识） */
+        private boolean hasGetConnection(Object obj) {
+            try {
+                obj.getClass().getMethod("getConnection");
+                return true;
+            } catch (NoSuchMethodException e) {
+                return false;
+            }
+        }
+    }
+
+    /**
+     * PGVector 缺失依赖守卫（Boot 2/3 均无 DataSource 时快速失败）。
+     */
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+    @ConditionalOnMissingClass({"javax.sql.DataSource", "jakarta.sql.DataSource"})
+    @ConditionalOnProperty(prefix = "spring.ai.custom.vector-store", name = "type",
+            havingValue = "pgvector", matchIfMissing = false)
+    static class AiVectorStorePgMissingDependencyGuard {
+        @Bean
+        public Object aiVectorStorePgMissingDependencyGuard() {
+            throw new IllegalStateException(
+                    "[spring.ai.custom] vector-store.type=pgvector 需要引入 spring-boot-starter-jdbc 依赖并配置 DataSource");
+        }
+    }
+
+    /**
+     * Milvus 向量存储：type=milvus 且 classpath 存在 Milvus SDK 时创建。
+     */
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.milvus.v2.client.MilvusClientV2")
+    @ConditionalOnProperty(prefix = "spring.ai.custom.vector-store", name = "type",
+            havingValue = "milvus", matchIfMissing = false)
+    static class AiVectorStoreMilvusConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean(AiVectorStore.class)
+        public AiVectorStore aiMilvusVectorStore(AiCustomProperties properties) {
+            return new MilvusVectorStore(properties.getVectorStore());
+        }
+    }
+
+    /**
+     * Milvus 缺失依赖守卫。
+     */
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
+    @ConditionalOnMissingClass("io.milvus.v2.client.MilvusClientV2")
+    @ConditionalOnProperty(prefix = "spring.ai.custom.vector-store", name = "type",
+            havingValue = "milvus", matchIfMissing = false)
+    static class AiVectorStoreMilvusMissingDependencyGuard {
+        @Bean
+        public Object aiVectorStoreMilvusMissingDependencyGuard() {
+            throw new IllegalStateException(
+                    "[spring.ai.custom] vector-store.type=milvus 需要引入 milvus-sdk-java 依赖（io.milvus:milvus-sdk-java）");
+        }
     }
 
     /**
@@ -193,6 +321,45 @@ public class AiAutoConfiguration {
     @ConditionalOnMissingBean(AiSecurityService.class)
     public AiSecurityService aiSecurityService(AiCustomProperties properties) {
         return new AiSecurityService(properties.getSecurity());
+    }
+
+    /**
+     * AI 工具注册表（function calling 场景）：自动发现业务方注册的全部 {@link AiTool} Bean。
+     * <p>业务方实现 {@link AiTool} 接口并注册为 Bean 即可被自动发现，
+     * 无需修改此自动配置类（遵循"新增厂商/工具无需修改 starter"的项目约束）。</p>
+     */
+    @Bean
+    @ConditionalOnMissingBean(AiToolRegistry.class)
+    public AiToolRegistry aiToolRegistry(ObjectProvider<AiTool> customTools) {
+        AiToolRegistry registry = new AiToolRegistry();
+        customTools.orderedStream().forEach(registry::register);
+        if (registry.isEmpty()) {
+            log.info("[AI-AGENT] 未检测到 AiTool Bean，AiToolRegistry 为空（如需 function calling 请实现 AiTool 接口并注册 Bean）");
+        } else {
+            log.info("[AI-AGENT] 已注册工具数量: {}", registry.size());
+        }
+        return registry;
+    }
+
+    /**
+     * AI Agent 执行器（function calling 循环编排）：
+     * chat → parse tool_calls → execute each tool → append results → re-chat → done。
+     * <p>依赖 {@link AiClient}（主客户端）和 {@link AiToolRegistry}，
+     * 最大迭代次数由 {@code spring.ai.custom.agent.max-iterations} 配置控制（默认 10，可在调用时覆盖）。</p>
+     */
+    @Bean
+    @ConditionalOnMissingBean(AiAgentExecutor.class)
+    public AiAgentExecutor aiAgentExecutor(AiClient aiClient,
+                                           AiToolRegistry aiToolRegistry,
+                                           AiCustomProperties properties,
+                                           AiHistoryRepository historyRepository,
+                                           ObjectProvider<ObjectMapper> objectMapper) {
+        int maxIterations = properties.getAgent() != null
+                ? properties.getAgent().getMaxIterations()
+                : AiAgentExecutor.DEFAULT_MAX_ITERATIONS;
+        return new AiAgentExecutor(aiClient, aiToolRegistry,
+                objectMapper.getIfAvailable(ObjectMapper::new),
+                historyRepository, maxIterations);
     }
 
     /**

@@ -24,9 +24,12 @@ public class OllamaEmbeddingAdapter extends OpenAiEmbeddingAdapter {
 
     @Override
     public String buildEndpoint(AiCustomProperties props) {
+        // Ollama 嵌入端点: POST {base-url}/api/embed
+        // base-url 必须显式配置（全局或 embedding.base-url），Ollama 官方默认 localhost:11434 不再硬编码
         String base = resolveBaseUrl(props);
         if (base == null || base.isEmpty()) {
-            base = "http://localhost:11434";
+            throw new IllegalStateException(
+                    "[spring.ai.custom] embedding.base-url 或全局 base-url 不能为空，Ollama 嵌入需要配置 base-url（如 http://localhost:11434）");
         }
         if (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);

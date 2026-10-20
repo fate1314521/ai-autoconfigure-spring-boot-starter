@@ -2,10 +2,14 @@ package com.ai.autoconfigure.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * 聊天响应实体
  * <p>
  * 封装模型返回的完整结果，包含文本内容、token消耗等信息。
+ * function calling 场景下还可能包含 {@link #toolCalls}（模型请求调用的工具列表）。
  * </p>
  *
  * @author ai-autoconfigure
@@ -39,6 +43,11 @@ public class ChatResponse {
 
     /** 原始响应 JSON（调试用） */
     private String rawResponse;
+
+    /**
+     * 模型请求调用的工具列表（function calling 场景，模型返回 tool_calls 时填充；无工具调用时为 null）
+     */
+    private List<AiMessage.ToolCall> toolCalls;
 
     public ChatResponse() {
     }
@@ -117,6 +126,19 @@ public class ChatResponse {
 
     public void setRawResponse(String rawResponse) {
         this.rawResponse = rawResponse;
+    }
+
+    public List<AiMessage.ToolCall> getToolCalls() {
+        return toolCalls;
+    }
+
+    public void setToolCalls(List<AiMessage.ToolCall> toolCalls) {
+        this.toolCalls = toolCalls;
+    }
+
+    /** 判断模型是否返回了工具调用请求 */
+    public boolean hasToolCalls() {
+        return toolCalls != null && !toolCalls.isEmpty();
     }
 
     @Override

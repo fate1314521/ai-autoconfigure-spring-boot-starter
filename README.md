@@ -1,32 +1,48 @@
 # ai-autoconfigure-spring-boot-starter
 
-开箱即用的 AI 大模型 Spring Boot Starter。业务项目只需引入 Maven 依赖 + YAML 简单配置，无需编写任何 Bean 注册代码，即可直接注入 `AiClient` 使用 AI 能力（同步、多轮、SSE 流式、模板对话、文本向量化、多实例切换）。
+开箱即用的 AI 大模型 Spring Boot Starter。业务项目只需引入 Maven 依赖 + YAML 简单配置，无需编写任何 Bean 注册代码，即可直接注入 `AiClient` 使用 AI 能力（同步、多轮、SSE 流式、模板对话、文本向量化、多实例切换、Function Calling Agent）。
 
 - 兼容 Spring Boot **2.7.x / 3.x**（同时提供 `AutoConfiguration.imports` 与 `spring.factories` 注册）
 - 多厂商适配器模式：`openai` / `deepseek` / `qwen` / `ollama`，新增厂商零侵入
 - 内置连接池、超时、代理、重试、请求日志（api-key 自动脱敏）、健康检查、多会话历史隔离
 - 思考模式（推理）、自定义参数透传、预设消息模板、Redis 会话持久化、多 AI 实例、向量嵌入
+- Function Calling Agent 循环：实现 `AiTool` 接口注册为 Bean，模型自动调用工具并编排多轮对话
+- PII 脱敏与越狱拦截：手机号/邮箱/身份证/银行卡自动脱敏，关键词命中即拒绝
+- 多向量存储一键切换：`memory` / `redis` / `pgvector` / `milvus`，接口不变
 
 ## 一、项目结构
 
+标准 Spring Boot Starter 双模块 Maven 工程，共 3 个模块：
+
 ```
-ai-autoconfigure-parent (父POM，版本与依赖管理)
-├── ai-autoconfigure                          # 自动配置核心模块
+ai-autoconfigure-parent (根聚合 POM，版本与依赖管理)
+├── ai-autoconfigure                            # 自动配置核心模块（jar）
 │   └── com.ai.autoconfigure
-│       ├── AiAutoConfiguration               # 自动配置主类
-│       ├── properties                        # 配置属性（含 Thinking/History/Embedding/Instance）
-│       ├── client                            # AiClient + DefaultAiClient + 多实例 Factory/Registry
-│       ├── adapter                           # 多厂商适配器（OpenAi/DeepSeek/Qwen/Ollama）
-│       ├── vector                            # 向量嵌入（AiEmbeddingAdapter/AiVectorStore）
-│       ├── template                          # AiPromptTemplate 模板渲染
-│       ├── model                             # ChatRequest / ChatResponse / AiMessage
-│       ├── exception                         # AiException 异常体系
-│       ├── repository                        # AiHistoryRepository（memory / redis）
-│       ├── interceptor                       # AiRequestInterceptor 拦截器扩展点
-│       ├── health                            # AiHealthIndicator 健康检查
-│       └── util                              # AiLogUtils 日志工具
-└── ai-autoconfigure-spring-boot-starter      # 聚合空 starter（仅 POM，业务项目引入此依赖）
+│       ├── AiAutoConfiguration                 # 自动配置主类（@ConditionalOnProperty/Class）
+│       ├── adapter                             # 多厂商适配器（OpenAi/DeepSeek/Qwen/Ollama + 注册表）
+│       ├── client                              # AiClient / DefaultAiClient / AiClientRegistry / 熔断
+│       ├── exception                           # AiException 异常体系（connect/auth/rate-limit/response）
+│       ├── health                              # AiHealthIndicator 健康检查
+│       ├── interceptor                         # AiRequestInterceptor 请求拦截器扩展点
+│       ├── model                               # ChatRequest / ChatResponse / AiMessage / StreamEvent
+│       ├── properties                          # AiCustomProperties 及子属性（Thinking/History/Embedding/...）
+│       ├── repository                          # AiHistoryRepository（memory / redis 两种实现）
+│       ├── security                            # AiSecurityService（PII 脱敏 + 越狱拦截）
+│       ├── template                            # AiPromptTemplate / PromptTemplate / AB 实验路由
+│       ├── tool                                # AiTool / AiToolRegistry / AiAgentExecutor（Function Calling）
+│       ├── util                                # AiLogUtils / AiTokenCounter 工具类
+│       └── vector                              # AiVectorStore / InMemory / Redis / PgVector / Milvus
+└── ai-autoconfigure-spring-boot-starter        # 聚合空 starter（仅 POM，业务项目引入此依赖）
+
+resources/META-INF/
+├── spring.factories                            # Boot 2.x 自动装配注册
+└── spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports  # Boot 3.x
+additional-spring-configuration-metadata.json   # IDE 配置提示元数据
 ```
+
+各模块职责：
+- **`ai-autoconfigure`**：核心代码，含全部 Java 源码与自动配置元数据
+- **`ai-autoconfigure-spring-boot-starter`**：向业务方传递传递依赖（httpclient5、spring-retry、reactor-core 等），不含 Java 源码
 
 ## 二、快速开始
 
@@ -73,7 +89,7 @@ spring:
       #   password: pass           # 可选，代理认证密码
 ```
 
-> 以上为最简可用配置；**全量配置模板（含全部配置项注释、四大厂商切换示例、多实例/模板/思考/历史/嵌入）见 [十七、完整配置模板](#十七完整配置模板applicationyml-全量示例)**。
+> 以上为最简可用配置；**全量配置模板（含全部配置项注释、四大厂商切换示例、多实例/模板/思考/历史/嵌入）见 [十八、完整配置模板](#十八完整配置模板applicationyml-全量示例)**。
 
 ### 3. 业务代码直接注入使用
 
@@ -349,10 +365,177 @@ vectorStore.deleteByIds(List.of("doc-1", "doc-2"));  // 批量删除
 ```
 
 - 嵌入协议自动适配：openai/qwen 等走 `{base-url}/embeddings`，ollama 走 `/api/embed`
-- 默认 `AiVectorStore` 为内存实现（余弦相似度）；对接 Milvus / Pinecone / pgvector 等只需实现 `AiVectorStore` 接口并注册 Bean
+- 默认 `AiVectorStore` 为内存实现（余弦相似度）；对接 Milvus / pgvector / Redis 只需配置 `vector-store.type` 即可自动切换
 - `search(embedding, topK, filter)` 的 `filter` 为元数据键值对，文档 `metadata` 需包含全部指定键值对才匹配
 
-## 九、安全审计（PII 脱敏与越狱拦截）
+### 3. 向量存储类型切换
+
+通过 `spring.ai.custom.vector-store.type` 一键切换底层存储，接口不变：
+
+| type | 依赖前置 | 说明 |
+|---|---|---|
+| `memory`（默认） | 无额外依赖 | 内存实现，重启丢失，适合开发/测试 |
+| `redis` | `spring-boot-starter-data-redis` | Redis 持久化，需已配置 `spring.data.redis.*` |
+| `pgvector` | `spring-boot-starter-jdbc` + PostgreSQL + `CREATE EXTENSION vector` | PostgreSQL + pgvector 扩展，JDBC DataSource 自动注入 |
+| `milvus` | `io.milvus:milvus-sdk-java` | Milvus 向量数据库，通过反射调用 SDK，类路径存在时自动启用 |
+
+**Redis 向量存储配置示例：**
+
+```yaml
+spring:
+  ai:
+    custom:
+      vector-store:
+        type: redis
+        dimension: 1536
+        collection-name: "my_docs"      # Redis key 后缀
+        redis-key-prefix: "myapp:vector:"  # 完整 key = prefix + collectionName + ":docId"
+  data:
+    redis:
+      host: localhost
+      port: 6379
+```
+
+**PGVector 配置示例：**
+
+```yaml
+spring:
+  ai:
+    custom:
+      vector-store:
+        type: pgvector
+        dimension: 1536
+        collection-name: "my_docs"      # 仅用于日志，实际表名由 pg-table 决定
+        pg-table: "ai_vector_store"     # 表名（仅允许字母/下划线开头，带注入防护）
+        pg-vector-column: "embedding"   # 向量列
+        pg-metadata-column: "metadata"  # JSONB 元数据列
+  datasource:
+    url: jdbc:postgresql://localhost:5432/mydb
+    username: postgres
+    password: postgres
+# 启动前需在 PostgreSQL 执行：CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+**Milvus 配置示例：**
+
+```yaml
+spring:
+  ai:
+    custom:
+      vector-store:
+        type: milvus
+        dimension: 1536
+        similarity: cosine             # cosine / l2 / dot
+        milvus-collection: "my_collection"
+        milvus-host: "localhost:19530"  # 必填，无默认值（启动快速失败）
+        milvus-database: "default"
+        milvus-connect-timeout: 3000
+```
+
+> **安全说明**：PGVector 表名/列名在构造期通过正则 `^[a-zA-Z_][a-zA-Z0-9_]*$` 校验，非法值立即抛 `IllegalArgumentException`；Milvus filter 表达式中的字符串值自动转义 `"` 和 `\`，防止表达式注入。
+
+## 九、Function Calling（工具调用 Agent）
+
+Starter 内置完整的 Agent 循环支持，业务方只需实现 `AiTool` 接口注册为 Spring Bean，即可让模型在对话中按需调用工具。
+
+### 1. 核心概念
+
+```
+用户提问
+   ↓
+AiAgentExecutor.chat(request)
+   ↓
+AI 模型返回 tool_calls → 执行对应工具 → 结果回传模型 → 再次推理 → ...
+   ↓
+无更多 tool_calls → 返回最终文本
+```
+
+- **`AiTool`**：工具接口，描述工具名、描述、参数 Schema 和执行逻辑
+- **`AiToolRegistry`**：工具注册表，自动发现全部 `AiTool` Bean
+- **`AiAgentExecutor`**：Agent 循环执行器，编排 chat→tool_call→re-chat 循环
+
+### 2. 工具实现示例
+
+```java
+@Component
+public class SearchKnowledgeTool implements AiTool {
+
+    @Autowired private AiVectorStore vectorStore;
+
+    @Override
+    public String getName() { return "search_knowledge"; }
+
+    @Override
+    public String getDescription() {
+        return "在知识库中搜索与问题相关的文档片段，返回内容摘要";
+    }
+
+    @Override
+    public Map<String, Object> getParametersSchema() {
+        Map<String, Object> query = new HashMap<>();
+        query.put("type", "string");
+        query.put("description", "搜索查询词");
+        Map<String, Object> props = new HashMap<>();
+        props.put("query", query);
+        Map<String, Object> schema = new HashMap<>();
+        schema.put("type", "object");
+        schema.put("properties", props);
+        schema.put("required", Arrays.asList("query"));
+        return schema;
+    }
+
+    @Override
+    public String execute(Map<String, Object> args) {
+        String query = (String) args.get("query");
+        float[] qv = aiClient.embed(query);
+        List<VectorDocument> docs = vectorStore.search(qv, 3);
+        return docs.stream()
+                .map(d -> d.getContent())
+                .collect(Collectors.joining("\n---\n"));
+    }
+}
+```
+
+注册为 `@Component` 后，自动进入 `AiToolRegistry`，无需额外配置。
+
+### 3. 使用
+
+```java
+@Autowired
+private AiAgentExecutor agentExecutor;
+
+// 单次调用，迭代次数取配置默认值（10）
+String answer = agentExecutor.chat("今天天气怎么样？");
+
+// 指定会话隔离 + 自定义系统指令
+ChatRequest request = new ChatRequest("帮我分析一下这段代码");
+request.setSessionId("user-1001");
+request.setSystemPrompt("你是一个代码审查专家");
+String result = agentExecutor.chat(request);
+
+// 指定最大迭代次数
+String result2 = agentExecutor.chat(request, 5);
+```
+
+### 4. 配置与兜底策略
+
+```yaml
+spring:
+  ai:
+    custom:
+      agent:
+        max-iterations: 10   # 最大循环次数（防死循环），单次调用可覆盖
+        tool-timeout: 30000  # 单次工具执行超时毫秒（预留，当前由工具自行控制）
+```
+
+**工具不存在**：返回 `[工具错误] 名为 'xxx' 的工具未注册`，模型收到错误消息后自动调整策略。  
+**工具执行异常**：捕获异常并回传错误信息，不中断循环。  
+**JSON 解析失败**：回传原始参数字符串，提示模型修正格式。  
+**达到最大迭代次数**：终止循环，返回最后一条模型响应并附加系统提示。
+
+**历史持久化**：当配置了 `history.type=redis` 时，每轮循环的 assistant 和 tool 消息自动持久化到 Redis，多轮 Agent 对话上下文跨轮次保持连贯。
+
+## 十、安全审计（PII 脱敏与越狱拦截）
 
 提供请求/响应全链路安全能力，由 `spring.ai.custom.security.*` 配置控制，**默认关闭脱敏与拦截，仅保留审计日志**：
 
@@ -394,7 +577,7 @@ spring:
 
 > `AiSecurityException` 属于业务异常，**不参与重试**（重试仅对网络连接类异常生效）。
 
-## 十、多实例配置
+## 十一、多实例配置
 
 一个项目同时使用多个不同 AI 账号 / 模型：
 
@@ -439,7 +622,7 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 - 每个实例独立创建适配器与参数，但**共享 HTTP 连接池**（超时/代理按请求级配置互不影响）
 - 多实例同样支持思考模式与嵌入（实例级 `thinking: true`、`custom-params` 覆盖全局）
 
-## 十一、配置说明
+## 十二、配置说明
 
 所有配置统一在 `spring.ai.custom` 前缀下，IDE 中有完整提示（内置 configuration metadata）：
 
@@ -477,11 +660,25 @@ registry.getInstanceNames();   // [default, ds, local, ...]
 | `security.jailbreak-keywords` | 内置中英文关键词 | 越狱检测关键词列表（不区分大小写，命中即拦截） |
 | `security.phone-pattern` / `email-pattern` / `id-card-pattern` / `bank-card-pattern` | 内置中国大陆格式 | PII 脱敏正则模式（可选覆盖，国际化业务可定制当地格式；留空使用默认） |
 | `embedding.enable` / `model-name` / `base-url` / `api-key` | true / 无 / 回退全局 | 向量嵌入 |
+| `vector-store.type` | `memory` | 向量存储类型：`memory` / `redis` / `pgvector` / `milvus`（需对应依赖） |
+| `vector-store.dimension` | `1536` | 向量维度（取决于嵌入模型输出） |
+| `vector-store.similarity` | `cosine` | 相似度算法：`cosine` / `l2` / `dot` |
+| `vector-store.collection-name` | `ai_vector_store` | 集合/表通用名称（各 type 实际字段见下） |
+| `vector-store.redis-key-prefix` | `spring:ai:custom:vector:` | Redis key 前缀（仅 type=redis） |
+| `vector-store.pg-table` | `ai_vector_store` | PGVector 表名（仅 type=pgvector，含注入防护） |
+| `vector-store.pg-vector-column` | `embedding` | PGVector 嵌入列名 |
+| `vector-store.pg-metadata-column` | `metadata` | PGVector 元数据 JSONB 列名 |
+| `vector-store.milvus-collection` | `ai_vector_store` | Milvus collection 名 |
+| `vector-store.milvus-host` | 无（必填） | Milvus 连接地址，如 `localhost:19530`（未配置启动快速失败） |
+| `vector-store.milvus-database` | `default` | Milvus database 名 |
+| `vector-store.milvus-connect-timeout` | `3000` | Milvus SDK 连接超时毫秒 |
+| `agent.max-iterations` | `10` | Agent 循环最大迭代次数（防死循环），单次调用可覆盖 |
+| `agent.tool-timeout` | `30000` | 单次工具执行超时预留毫秒（当前由工具自行控制） |
 | `instances.<name>.*` | 继承全局 | 多实例覆盖项 |
 
 **启动校验**：`enable=true` 时，若 openai/deepseek/qwen 缺少 `api-key` 或 `base-url`，项目启动直接报错，防止运行期才发现配置缺失。
 
-## 十二、多厂商接入
+## 十三、多厂商接入
 
 | provider | base-url 示例 | 常用 model-name | 思考模式 |
 |---|---|---|---|
@@ -522,7 +719,7 @@ spring:
 
 自定义厂商的向量化：OpenAI 兼容协议的可直接注册 `OpenAiEmbeddingAdapter` Bean；其余协议实现 `AiEmbeddingAdapter` 接口。
 
-## 十三、异常体系
+## 十四、异常体系
 
 所有异常继承 `AiException`（携带 `code` + `message`），按场景细分：
 
@@ -536,7 +733,7 @@ spring:
 
 其余业务错误码：`AI_TEMPLATE_NOT_FOUND`（模板不存在）、`AI_EMBEDDING_DISABLED`（嵌入未启用）、`AI_INSTANCE_NOT_FOUND`（实例不存在）、`AI_PROVIDER_UNSUPPORTED`（不支持的厂商）。
 
-## 十四、扩展点
+## 十五、扩展点
 
 | 扩展点 | 默认实现 | 自定义方式 |
 |---|---|---|
@@ -550,7 +747,7 @@ spring:
 | `PromptTemplate` | — | 注册 Bean 注入多版本模板（支持 AB 实验权重） |
 | 熔断（可选） | `circuit-breaker.*` | Resilience4j 熔断（需 classpath 存在 resilience4j，已声明为 optional 依赖）：网络类连续失败达到 `failure-rate-threshold` 后熔断打开，后续请求快速失败防雪崩；仅统计网络类异常，业务错误不计入；与重试叠加时熔断在外层（打开时不重试） |
 
-## 十五、健康检查
+## 十六、健康检查
 
 引入 `spring-boot-starter-actuator` 后自动生效，`/actuator/health` 中会展示 AI 服务连通性（探测路径由适配器决定：Ollama `/api/tags`、OpenAI 兼容 `/models`）：
 
@@ -571,7 +768,7 @@ spring:
 }
 ```
 
-## 十六、常见问题（FAQ）
+## 十七、常见问题（FAQ）
 
 **Q1：引入依赖后没有生效？**
 检查 `spring.ai.custom.enable` 是否为 `true`（默认 `false`）。
@@ -592,7 +789,7 @@ openai/deepseek/qwen 需要配置 `spring.ai.custom.api-key`；本地 ollama 无
 无。`thinking.enable` 未显式配置为 true 时不发送任何思考参数；`ChatRequest.setThinking(false)` 可对单次请求关闭。
 
 **Q7：Redis 历史报错 "需要引入 spring-boot-starter-data-redis"？**
-`history.type=redis` 依赖 spring-data-redis，请按第六节补充依赖并配置 Redis 连接（`spring.data.redis.*`）。
+`history.type=redis` 依赖 spring-data-redis，请按第七节补充依赖并配置 Redis 连接（`spring.data.redis.*`）。
 
 **Q8：嵌入请求数量与返回不一致？**
 starter 内置了数量校验（期望数 != 实际数即抛 `AiResponseException`），请检查嵌入服务端配置与 `embedding.model-name`。
@@ -600,7 +797,7 @@ starter 内置了数量校验（期望数 != 实际数即抛 `AiResponseExceptio
 **Q9：Spring Boot 2.x 和 3.x 都支持吗？**
 支持。starter 同时提供 Boot 3 的 `AutoConfiguration.imports` 与 Boot 2 的 `spring.factories` 注册。构建 Boot 3 版本可使用父 POM 的 `spring-boot-3` profile：`mvn clean install -Pspring-boot-3`。
 
-## 十七、完整配置模板（application.yml 全量示例）
+## 十八、完整配置模板（application.yml 全量示例）
 
 以下为 `spring.ai.custom` 全部配置项的完整模板，可直接复制后按需删减（所有项均有注释说明与默认值）：
 
@@ -696,6 +893,29 @@ spring:
         # base-url: https://嵌入服务地址    # 可选，默认回退全局 base-url
         # api-key: sk-xxx                 # 可选，默认回退全局 api-key
 
+      # ==================== 向量存储（type=memory/redis/pgvector/milvus）====================
+      vector-store:
+        type: memory                        # memory(默认) / redis / pgvector / milvus
+        dimension: 1536                     # 向量维度（取决于嵌入模型）
+        similarity: cosine                  # cosine / l2 / dot
+        collection-name: "ai_vector_store"  # 通用名称（各 type 实际字段见下）
+        # --- type=redis 专用 ---
+        # redis-key-prefix: "spring:ai:custom:vector:"
+        # --- type=pgvector 专用（含注入防护：表名/列名仅允许字母下划线开头）---
+        # pg-table: "ai_vector_store"
+        # pg-vector-column: "embedding"
+        # pg-metadata-column: "metadata"
+        # --- type=milvus 专用（milvus-host 必填，无默认值）---
+        # milvus-collection: "ai_vector_store"
+        # milvus-host: "localhost:19530"
+        # milvus-database: "default"
+        # milvus-connect-timeout: 3000
+
+      # ==================== Function Calling Agent ====================
+      agent:
+        max-iterations: 10  # 最大循环次数（防死循环），单次 chat(request, n) 可覆盖
+        tool-timeout: 30000 # 单次工具执行超时毫秒（预留，当前由工具自行控制）
+
       # ==================== 多实例（可同时使用多个厂商/账号/模型）====================
       instances:
         ds:                               # 实例名 -> 覆盖项（未配置字段继承全局；"default" 为保留名）
@@ -737,11 +957,11 @@ spring:
 | DeepSeek | `provider: deepseek` + `api-key` + `base-url: https://api.deepseek.com` |
 | 通义千问 | `provider: qwen` + `api-key` + `base-url: https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | Ollama 本地 | `provider: ollama` + `model-name: llama3`（api-key / base-url 均可省略） |
-| 自定义厂商 | 注册 `AiProviderAdapter` Bean 后 `provider: <厂商名>`（见十二节） |
+| 自定义厂商 | 注册 `AiProviderAdapter` Bean 后 `provider: <厂商名>`（见十三节） |
 
 切换厂商只改 yml，业务代码零改动。
 
-## 十八、本地构建与测试
+## 十九、本地构建与测试
 
 ```bash
 # 编译 + 测试 + 安装到本地仓库

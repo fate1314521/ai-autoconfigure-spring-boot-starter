@@ -54,6 +54,13 @@ public class ChatRequest {
     /** 断点续传的最后事件 ID（SSE Last-Event-ID），非空时服务端尝试从该事件之后继续推送 */
     private String lastEventId;
 
+    /**
+     * 本次请求附带的工具定义（function calling 场景）。
+     * 若为 null 或空列表，模型不会返回工具调用。
+     * <p>业务方可直接设置此列表，或使用 AiAgentExecutor 自动注入注册表全部工具。</p>
+     */
+    private List<ToolDefinition> tools;
+
     public ChatRequest() {
     }
 
@@ -189,8 +196,81 @@ public class ChatRequest {
         this.lastEventId = lastEventId;
     }
 
+    public List<ToolDefinition> getTools() {
+        return tools;
+    }
+
+    public void setTools(List<ToolDefinition> tools) {
+        this.tools = tools;
+    }
+
     @Override
     public String toString() {
         return "ChatRequest{prompt='" + prompt + "', sessionId='" + sessionId + "', historySize=" + history.size() + "}";
+    }
+
+    /**
+     * 工具定义（传给模型 API 的 tools 数组元素，遵循 OpenAI 格式）
+     * <pre>
+     * {
+     *   "type": "function",
+     *   "function": {
+     *     "name": "get_weather",
+     *     "description": "获取指定城市的天气",
+     *     "parameters": { "type": "object", "properties": {...} }
+     *   }
+     * }
+     * </pre>
+     */
+    public static class ToolDefinition {
+        /** 固定值 "function"（预留 type 字段，兼容未来支持的其它工具类型） */
+        private String type = "function";
+        /** 函数名（模型调用时以此名标识，需与 AiTool.getName() 对应） */
+        private String name;
+        /** 函数描述（模型据此决定何时调用此工具） */
+        private String description;
+        /** 参数 JSON Schema 对象（OpenAI API 直接透传，建议用 Map 或 Jackson ObjectNode 构建） */
+        private Object parameters;
+
+        public ToolDefinition() {
+        }
+
+        public ToolDefinition(String name, String description, Object parameters) {
+            this.name = name;
+            this.description = description;
+            this.parameters = parameters;
+        }
+
+        public String getType() {
+            return type;
+        }
+
+        public void setType(String type) {
+            this.type = type;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public void setName(String name) {
+            this.name = name;
+        }
+
+        public String getDescription() {
+            return description;
+        }
+
+        public void setDescription(String description) {
+            this.description = description;
+        }
+
+        public Object getParameters() {
+            return parameters;
+        }
+
+        public void setParameters(Object parameters) {
+            this.parameters = parameters;
+        }
     }
 }

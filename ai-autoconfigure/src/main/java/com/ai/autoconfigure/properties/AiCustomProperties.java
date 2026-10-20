@@ -98,6 +98,12 @@ public class AiCustomProperties {
     /** 安全审计配置（PII 脱敏、越狱拦截） */
     private AiSecurityProperties security = new AiSecurityProperties();
 
+    /** Agent（Function Calling）配置 */
+    private AgentProperties agent = new AgentProperties();
+
+    /** 向量存储配置（redis / pgvector / milvus 等外部存储统一抽象） */
+    private VectorStoreProperties vectorStore = new VectorStoreProperties();
+
     /** 多实例配置：实例名 -> 实例属性，未配置的字段继承全局 */
     private Map<String, AiInstanceProperties> instances = new LinkedHashMap<>();
 
@@ -319,11 +325,27 @@ public class AiCustomProperties {
         this.security = security;
     }
 
+    public AgentProperties getAgent() {
+        return agent;
+    }
+
+    public void setAgent(AgentProperties agent) {
+        this.agent = agent;
+    }
+
     public Map<String, AiInstanceProperties> getInstances() {
         return instances;
     }
 
     public void setInstances(Map<String, AiInstanceProperties> instances) {
         this.instances = instances;
+    }
+
+    public VectorStoreProperties getVectorStore() {
+        return vectorStore;
+    }
+
+    public void setVectorStore(VectorStoreProperties vectorStore) {
+        this.vectorStore = vectorStore;
     }
 }

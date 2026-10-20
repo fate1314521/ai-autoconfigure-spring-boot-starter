@@ -75,26 +75,7 @@ public class OpenAiAdapter implements AiProviderAdapter {
         body.put("model", model);
 
         // 构建 messages 数组
-        List<Map<String, String>> messages = new ArrayList<>();
-        if (request.getSystemPrompt() != null && !request.getSystemPrompt().isEmpty()) {
-            Map<String, String> sysMsg = new HashMap<>();
-            sysMsg.put("role", MessageRole.SYSTEM.getValue());
-            sysMsg.put("content", request.getSystemPrompt());
-            messages.add(sysMsg);
-        }
-        // 添加历史消息
-        for (AiMessage msg : request.getHistory()) {
-            Map<String, String> m = new HashMap<>();
-            m.put("role", msg.getRole());
-            m.put("content", msg.getContent());
-            messages.add(m);
-        }
-        // 添加当前用户输入
-        Map<String, String> userMsg = new HashMap<>();
-        userMsg.put("role", MessageRole.USER.getValue());
-        userMsg.put("content", request.getPrompt());
-        messages.add(userMsg);
-
+        List<Map<String, Object>> messages = buildMessages(request);
         body.put("messages", messages);
 
         // 采样参数（含推理模型兼容处理）
@@ -106,7 +87,89 @@ public class OpenAiAdapter implements AiProviderAdapter {
         Boolean stream = request.getStream() != null ? request.getStream() : props.getStream().isEnable();
         body.put("stream", stream);
 
+        // function calling：附带工具定义
+        if (request.getTools() != null && !request.getTools().isEmpty()) {
+            List<Map<String, Object>> toolsJson = new ArrayList<>();
+            for (ChatRequest.ToolDefinition def : request.getTools()) {
+                Map<String, Object> toolJson = new HashMap<>();
+                toolJson.put("type", def.getType() != null ? def.getType() : "function");
+                Map<String, Object> functionJson = new HashMap<>();
+                functionJson.put("name", def.getName());
+                functionJson.put("description", def.getDescription());
+                if (def.getParameters() != null) {
+                    functionJson.put("parameters", def.getParameters());
+                }
+                toolJson.put("function", functionJson);
+                toolsJson.add(toolJson);
+            }
+            body.put("tools", toolsJson);
+        }
+
         return body;
+    }
+
+    /**
+     * 构建 messages 数组（含 function calling 场景的 tool role 消息和 assistant 的 tool_calls 消息）
+     */
+    protected List<Map<String, Object>> buildMessages(ChatRequest request) {
+        List<Map<String, Object>> messages = new ArrayList<>();
+        if (request.getSystemPrompt() != null && !request.getSystemPrompt().isEmpty()) {
+            Map<String, Object> sysMsg = new HashMap<>();
+            sysMsg.put("role", MessageRole.SYSTEM.getValue());
+            sysMsg.put("content", request.getSystemPrompt());
+            messages.add(sysMsg);
+        }
+        // 添加历史消息（含 assistant 带 tool_calls 的消息、role=tool 的消息）
+        for (AiMessage msg : request.getHistory()) {
+            messages.add(toMessageJson(msg));
+        }
+        // 添加当前用户输入
+        Map<String, Object> userMsg = new HashMap<>();
+        userMsg.put("role", MessageRole.USER.getValue());
+        userMsg.put("content", request.getPrompt());
+        messages.add(userMsg);
+        return messages;
+    }
+
+    /**
+     * 将 AiMessage 转换为 API 请求体中的 JSON 对象
+     * <p>function calling 场景下：
+     * <ul>
+     *     <li>role=tool 的消息包含 tool_call_id 字段</li>
+     *     <li>role=assistant 且携带 toolCalls 的消息包含 tool_calls 数组</li>
+     * </ul>
+     */
+    protected Map<String, Object> toMessageJson(AiMessage msg) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("role", msg.getRole());
+        // role=tool 时必须携带 tool_call_id
+        if ("tool".equals(msg.getRole()) && msg.getToolCallId() != null) {
+            m.put("tool_call_id", msg.getToolCallId());
+        }
+        // assistant 携带 tool_calls 时追加 tool_calls 数组
+        if (MessageRole.ASSISTANT.getValue().equals(msg.getRole())
+                && msg.getToolCalls() != null && !msg.getToolCalls().isEmpty()) {
+            List<Map<String, Object>> toolCallsJson = new ArrayList<>();
+            for (AiMessage.ToolCall tc : msg.getToolCalls()) {
+                Map<String, Object> tcJson = new HashMap<>();
+                tcJson.put("id", tc.getId());
+                Map<String, Object> functionJson = new HashMap<>();
+                functionJson.put("name", tc.getName());
+                functionJson.put("arguments", tc.getArguments());
+                tcJson.put("function", functionJson);
+                toolCallsJson.add(tcJson);
+            }
+            m.put("tool_calls", toolCallsJson);
+            // content 可为空（模型只返回 tool_calls 时 content 通常为 null）
+            if (msg.getContent() != null && !msg.getContent().isEmpty()) {
+                m.put("content", msg.getContent());
+            } else {
+                m.put("content", "");
+            }
+        } else {
+            m.put("content", msg.getContent() != null ? msg.getContent() : "");
+        }
+        return m;
     }
 
     /**
@@ -166,13 +229,27 @@ public class OpenAiAdapter implements AiProviderAdapter {
             response.setId(root.path("id").asText(null));
             response.setModel(root.path("model").asText(null));
 
-            // 提取 content 与思考过程（reasoning_content，DeepSeek / Qwen 等思考模式返回）
+            // 提取 content / reasoning_content / tool_calls
             JsonNode choices = root.path("choices");
             if (choices.isArray() && choices.size() > 0) {
                 JsonNode message = choices.get(0).path("message");
                 response.setContent(message.path("content").asText(""));
                 if (message.hasNonNull("reasoning_content")) {
                     response.setReasoningContent(message.path("reasoning_content").asText());
+                }
+                // function calling：解析 tool_calls 数组
+                JsonNode toolCallsNode = message.path("tool_calls");
+                if (toolCallsNode.isArray() && toolCallsNode.size() > 0) {
+                    List<AiMessage.ToolCall> toolCalls = new ArrayList<>();
+                    for (JsonNode tc : toolCallsNode) {
+                        AiMessage.ToolCall call = new AiMessage.ToolCall();
+                        call.setId(tc.path("id").asText(null));
+                        JsonNode fn = tc.path("function");
+                        call.setName(fn.path("name").asText(null));
+                        call.setArguments(fn.path("arguments").asText(""));
+                        toolCalls.add(call);
+                    }
+                    response.setToolCalls(toolCalls);
                 }
             }
 

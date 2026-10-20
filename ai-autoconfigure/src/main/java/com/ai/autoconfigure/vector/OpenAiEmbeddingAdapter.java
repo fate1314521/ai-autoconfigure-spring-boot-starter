@@ -33,6 +33,10 @@ public class OpenAiEmbeddingAdapter implements AiEmbeddingAdapter {
     public String buildEndpoint(AiCustomProperties props) {
         // 嵌入服务地址优先使用 embedding 专属配置，未配置时回退全局配置
         String base = resolveBaseUrl(props);
+        if (base == null || base.isEmpty()) {
+            throw new IllegalStateException(
+                    "[spring.ai.custom] embedding.base-url 或全局 base-url 不能为空（嵌入服务地址未配置）");
+        }
         if (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);
         }

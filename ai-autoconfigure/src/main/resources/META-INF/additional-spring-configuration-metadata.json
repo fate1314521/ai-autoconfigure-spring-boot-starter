@@ -302,6 +302,89 @@
       "name": "spring.ai.custom.instances",
       "type": "java.util.Map<java.lang.String,com.ai.autoconfigure.properties.AiInstanceProperties>",
       "description": "多实例配置: 实例名 -> 实例属性(provider/api-key/base-url/model-name 等)，未配置字段继承全局；通过 AiClientRegistry 按名称选择客户端。注意: 连接池为全部实例共享，池大小仅由全局 max-connect 决定."
+    },
+    {
+      "name": "spring.ai.custom.agent.max-iterations",
+      "type": "java.lang.Integer",
+      "defaultValue": 10,
+      "description": "Agent（Function Calling）循环最大迭代次数，防止模型陷入工具调用死循环；单次 chat(ChatRequest,int) 调用可覆盖。"
+    },
+    {
+      "name": "spring.ai.custom.agent.tool-timeout",
+      "type": "java.lang.Integer",
+      "defaultValue": 30000,
+      "description": "单次工具执行最大耗时毫秒数（预留配置，当前版本未在执行器中强制超时，业务方可在 AiTool.execute 中自行控制）。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.type",
+      "type": "java.lang.String",
+      "defaultValue": "memory",
+      "description": "向量存储类型: memory(默认，内存实现) / redis(Redis 持久化，需 spring-boot-starter-data-redis) / pgvector(PostgreSQL+pgvector，需 JDBC DataSource) / milvus(Milvus 向量数据库，需 milvus-sdk-java)."
+    },
+    {
+      "name": "spring.ai.custom.vector-store.collection-name",
+      "type": "java.lang.String",
+      "defaultValue": "ai_vector_store",
+      "description": "向量索引/集合名称（不同 type 含义不同：Redis 的 key 前缀后缀、PGVector 的表名、Milvus 的 collection 名）。实际生效字段：redis-key-prefix / pg-table / milvus-collection。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.dimension",
+      "type": "java.lang.Integer",
+      "defaultValue": 1536,
+      "description": "向量维度（创建集合/索引时使用），取决于嵌入模型输出维度，如 text-embedding-3-small=1536、bge-m3=1024。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.similarity",
+      "type": "java.lang.String",
+      "defaultValue": "cosine",
+      "description": "相似度算法: cosine(默认) / l2 / dot（Redis 内存实现使用 Java 层余弦；PGVector/Milvus 使用原生距离函数）。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.redis-key-prefix",
+      "type": "java.lang.String",
+      "defaultValue": "spring:ai:custom:vector:",
+      "description": "Redis 向量存储 key 前缀（仅 type=redis 生效）。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.pg-table",
+      "type": "java.lang.String",
+      "defaultValue": "ai_vector_store",
+      "description": "PGVector 表名（仅 type=pgvector 生效）；仅允许 [a-zA-Z_][a-zA-Z0-9_]* 格式，构造时校验非法值快速失败。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.pg-vector-column",
+      "type": "java.lang.String",
+      "defaultValue": "embedding",
+      "description": "PGVector 嵌入列名（仅 type=pgvector 生效）。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.pg-metadata-column",
+      "type": "java.lang.String",
+      "defaultValue": "metadata",
+      "description": "PGVector 元数据列名（JSONB，仅 type=pgvector 生效）。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.milvus-collection",
+      "type": "java.lang.String",
+      "defaultValue": "ai_vector_store",
+      "description": "Milvus collection 名（仅 type=milvus 生效）。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.milvus-host",
+      "type": "java.lang.String",
+      "description": "Milvus 连接地址（必填，如 localhost:19530；仅 type=milvus 生效）；未配置时启动快速失败，无默认值。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.milvus-database",
+      "type": "java.lang.String",
+      "defaultValue": "default",
+      "description": "Milvus database 名（仅 type=milvus 生效；通过 ConnectConfig.setDatabaseName 反射接线）。"
+    },
+    {
+      "name": "spring.ai.custom.vector-store.milvus-connect-timeout",
+      "type": "java.lang.Integer",
+      "defaultValue": 3000,
+      "description": "Milvus SDK 连接超时毫秒数（仅 type=milvus 生效；默认 3000ms）。"
     }
   ],
   "hints": [
@@ -331,6 +414,15 @@
         { "value": "none", "description": "OpenAI: 关闭推理; DeepSeek: 映射为关闭思考模式(thinking disabled)" },
         { "value": "xhigh", "description": "OpenAI: 极高强度推理" },
         { "value": "max", "description": "DeepSeek: 最大思考强度" }
+      ]
+    },
+    {
+      "name": "spring.ai.custom.vector-store.type",
+      "values": [
+        { "value": "memory", "description": "内存实现（默认，重启丢失）" },
+        { "value": "redis", "description": "Redis 持久化（需 spring-boot-starter-data-redis）" },
+        { "value": "pgvector", "description": "PostgreSQL + pgvector（需 JDBC DataSource + pgvector 扩展）" },
+        { "value": "milvus", "description": "Milvus 向量数据库（需 milvus-sdk-java）" }
       ]
     }
   ]
