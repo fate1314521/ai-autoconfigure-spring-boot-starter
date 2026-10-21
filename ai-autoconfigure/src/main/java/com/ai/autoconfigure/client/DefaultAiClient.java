@@ -12,6 +12,7 @@ import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.model.ChatResponse;
 import com.ai.autoconfigure.model.MessageRole;
 import com.ai.autoconfigure.model.StreamEvent;
+import com.ai.autoconfigure.model.StreamToolCallAccumulator;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 import com.ai.autoconfigure.properties.CircuitBreakerProperties;
 import com.ai.autoconfigure.repository.AiHistoryRepository;
@@ -173,6 +174,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                 String endpoint = adapter.buildEndpoint(properties);
 
                 StringBuilder fullContent = new StringBuilder();
+                StringBuilder fullReasoning = new StringBuilder();
                 try (CloseableHttpResponse httpResponse = httpClient.execute(buildHttpPost(request))) {
                     int code = httpResponse.getCode();
                     if (code >= 400) {
@@ -203,19 +205,21 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                             String maskedDelta = securityService.maskPii(delta);
                             fullContent.append(maskedDelta);
                             sink.next(maskedDelta);
-                        });
+                        }, fullReasoning::append);
                     }
                 }
 
-                // 持久化完整对话到历史（已脱敏）
+                // 持久化完整对话到历史（已脱敏，含 reasoning_content）
                 String sessionId = resolveSessionId(request.getSessionId());
-                historyRepository.append(sessionId, AiMessage.user(request.getPrompt()));
-                historyRepository.append(sessionId, AiMessage.assistant(fullContent.toString()));
-
+                ChatResponse streamResponse = new ChatResponse();
+                streamResponse.setContent(fullContent.toString());
+                streamResponse.setReasoningContent(fullReasoning.toString());
                 if (properties.isLogResponse()) {
                     log.info("[AI-STREAM] endpoint={}, elapsed={}ms, contentLength={}",
                             endpoint, System.currentTimeMillis() - start, fullContent.length());
                 }
+                // 将流式响应包装为 ChatResponse 后统一持久化（含 reasoningContent）
+                persistHistoryForStream(sessionId, request, streamResponse);
                 sink.complete();
             } catch (Exception e) {
                 sink.error(e instanceof AiException ? e : new AiConnectException("流式对话失败: " + e.getMessage(), e));
@@ -239,6 +243,10 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                 int eventSeq = 0;
 
                 StringBuilder fullContent = new StringBuilder();
+                StringBuilder fullReasoning = new StringBuilder();
+                String sessionId = resolveSessionId(request.getSessionId());
+                // 流式工具调用增量聚合器（DeepSeek / Qwen 思考+工具调用场景，tool_calls 分块返回）
+                StreamToolCallAccumulator toolCallAcc = new StreamToolCallAccumulator();
                 try (CloseableHttpResponse httpResponse = httpClient.execute(buildHttpPost(request))) {
                     int code = httpResponse.getCode();
                     if (code >= 400) {
@@ -262,6 +270,8 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                         if (line.isEmpty() || "[DONE]".equals(line)) {
                             continue;
                         }
+                        // 工具调用增量聚合（仅在携带 tool_calls 的行触发）
+                        adapter.parseStreamToolCalls(line, toolCallAcc);
                         final int seq = eventSeq;
                         adapter.parseStreamLine(line, delta -> {
                             // 流式响应 PII 脱敏（按 security 配置开关）
@@ -276,25 +286,31 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                                 return;
                             }
                             sink.next(StreamEvent.delta(maskedDelta, eid));
-                        });
+                        }, fullReasoning::append);
                         eventSeq++;
                     }
                 }
 
-                // 持久化完整对话到历史
-                String sessionId = resolveSessionId(request.getSessionId());
-                historyRepository.append(sessionId, AiMessage.user(request.getPrompt()));
-                historyRepository.append(sessionId, AiMessage.assistant(fullContent.toString()));
-
+                // 持久化完整对话到历史（含 reasoning_content 与流式 tool_calls）
+                ChatResponse streamResponse = new ChatResponse();
+                streamResponse.setContent(fullContent.toString());
+                streamResponse.setReasoningContent(fullReasoning.toString());
+                if (toolCallAcc.isStarted()) {
+                    streamResponse.setToolCalls(toolCallAcc.resolve());
+                }
                 if (properties.isLogResponse()) {
                     log.info("[AI-STREAM] endpoint={}, elapsed={}ms, contentLength={}",
                             endpoint, System.currentTimeMillis() - start, fullContent.length());
                 }
+                persistHistoryForStream(sessionId, request, streamResponse);
                 // 发送 done 事件，携带完成元数据
                 java.util.Map<String, Object> doneMeta = new java.util.HashMap<>();
                 doneMeta.put("model", properties.getModelName());
                 doneMeta.put("contentLength", fullContent.length());
                 doneMeta.put("elapsedMillis", System.currentTimeMillis() - start);
+                if (toolCallAcc.isStarted()) {
+                    doneMeta.put("tool_calls", toolCallAcc.resolve());
+                }
                 sink.next(StreamEvent.done(buildEventId(sessionId, eventSeq), doneMeta));
                 sink.complete();
             } catch (Exception e) {
@@ -664,13 +680,46 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     }
 
     /**
+     * 持久化流式对话结果（含 reasoning_content）
+     * <p>
+     * 流式场景下 fullContent 和 fullReasoning 需分别累积，
+     * 最终通过 ChatResponse 统一持久化，与同步路径保持一致。
+     * </p>
+     *
+     * @param sessionId       会话ID
+     * @param request         原始请求（用于获取 prompt）
+     * @param streamResponse  流式响应包装对象（content/reasoningContent 已填充）
+     */
+    private void persistHistoryForStream(String sessionId, ChatRequest request, ChatResponse streamResponse) {
+        try {
+            historyRepository.append(sessionId, AiMessage.user(request.getPrompt()));
+            if (streamResponse.getReasoningContent() != null
+                    && !streamResponse.getReasoningContent().isEmpty()) {
+                historyRepository.append(sessionId,
+                        AiMessage.assistant(streamResponse.getContent(), streamResponse.getReasoningContent()));
+            } else {
+                historyRepository.append(sessionId, AiMessage.assistant(streamResponse.getContent()));
+            }
+        } catch (Exception e) {
+            log.warn("流式会话历史持久化失败: {}", e.getMessage());
+        }
+    }
+
+    /**
      * 持久化本轮对话（用户消息 + 助手回复）
+     * <p>思考模式场景下同时保存 reasoningContent，供后续请求回传（DeepSeek 工具调用场景必填）。</p>
      */
     private void persistHistory(ChatRequest request, ChatResponse response) {
         try {
             String sessionId = resolveSessionId(request.getSessionId());
             historyRepository.append(sessionId, AiMessage.user(request.getPrompt()));
-            historyRepository.append(sessionId, AiMessage.assistant(response.getContent()));
+            // 有 reasoning_content 时使用含推理内容的消息，否则使用普通消息
+            if (response.getReasoningContent() != null && !response.getReasoningContent().isEmpty()) {
+                historyRepository.append(sessionId,
+                        AiMessage.assistant(response.getContent(), response.getReasoningContent()));
+            } else {
+                historyRepository.append(sessionId, AiMessage.assistant(response.getContent()));
+            }
         } catch (Exception e) {
             log.warn("会话历史持久化失败: {}", e.getMessage());
         }

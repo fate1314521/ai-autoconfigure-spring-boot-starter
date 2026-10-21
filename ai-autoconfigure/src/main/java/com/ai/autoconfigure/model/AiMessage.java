@@ -38,6 +38,12 @@ public class AiMessage {
      */
     private List<ToolCall> toolCalls;
 
+    /**
+     * 思考/推理过程内容（DeepSeek reasoning_content / Ollama thinking 等场景）
+     * <p>persistHistory 时保存，后续请求回传时由适配器 toMessageJson 序列化为 reasoning_content。</p>
+     */
+    private String reasoningContent;
+
     public AiMessage() {
     }
 
@@ -65,6 +71,18 @@ public class AiMessage {
      */
     public static AiMessage assistant(String content) {
         return new AiMessage(MessageRole.ASSISTANT.getValue(), content);
+    }
+
+    /**
+     * 创建带推理过程的助手消息（DeepSeek/Qwen 思考模式场景）
+     *
+     * @param content         最终回复文本
+     * @param reasoningContent 推理过程内容（reasoning_content / thinking）
+     */
+    public static AiMessage assistant(String content, String reasoningContent) {
+        AiMessage msg = new AiMessage(MessageRole.ASSISTANT.getValue(), content);
+        msg.setReasoningContent(reasoningContent);
+        return msg;
     }
 
     /**
@@ -109,6 +127,14 @@ public class AiMessage {
 
     public void setToolCalls(List<ToolCall> toolCalls) {
         this.toolCalls = toolCalls;
+    }
+
+    public String getReasoningContent() {
+        return reasoningContent;
+    }
+
+    public void setReasoningContent(String reasoningContent) {
+        this.reasoningContent = reasoningContent;
     }
 
     @Override

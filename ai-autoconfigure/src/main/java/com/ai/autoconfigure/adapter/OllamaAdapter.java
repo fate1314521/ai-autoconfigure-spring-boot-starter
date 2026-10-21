@@ -4,6 +4,7 @@ import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.model.ChatResponse;
 import com.ai.autoconfigure.model.MessageRole;
+import com.ai.autoconfigure.model.StreamToolCallAccumulator;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -63,26 +64,41 @@ public class OllamaAdapter implements AiProviderAdapter {
         String model = request.getModelName() != null ? request.getModelName() : props.getModelName();
         body.put("model", model);
 
-        // 构建 messages 数组
-        List<Map<String, String>> messages = new ArrayList<>();
+        // 构建 messages 数组（使用 Object map 以支持 tool_calls 等嵌套字段）
+        List<Map<String, Object>> messages = new ArrayList<>();
         if (request.getSystemPrompt() != null && !request.getSystemPrompt().isEmpty()) {
-            Map<String, String> sysMsg = new HashMap<>();
+            Map<String, Object> sysMsg = new HashMap<>();
             sysMsg.put("role", MessageRole.SYSTEM.getValue());
             sysMsg.put("content", request.getSystemPrompt());
             messages.add(sysMsg);
         }
         for (AiMessage msg : request.getHistory()) {
-            Map<String, String> m = new HashMap<>();
-            m.put("role", msg.getRole());
-            m.put("content", msg.getContent());
-            messages.add(m);
+            messages.add(toMessageJson(msg));
         }
-        Map<String, String> userMsg = new HashMap<>();
+        Map<String, Object> userMsg = new HashMap<>();
         userMsg.put("role", MessageRole.USER.getValue());
         userMsg.put("content", request.getPrompt());
         messages.add(userMsg);
 
         body.put("messages", messages);
+
+        // Ollama 工具定义（function calling，/api/chat tools 参数，格式与 OpenAI 一致）
+        if (request.getTools() != null && !request.getTools().isEmpty()) {
+            List<Map<String, Object>> toolsJson = new ArrayList<>();
+            for (ChatRequest.ToolDefinition def : request.getTools()) {
+                Map<String, Object> toolJson = new HashMap<>();
+                toolJson.put("type", def.getType() != null ? def.getType() : "function");
+                Map<String, Object> functionJson = new HashMap<>();
+                functionJson.put("name", def.getName());
+                functionJson.put("description", def.getDescription());
+                if (def.getParameters() != null) {
+                    functionJson.put("parameters", def.getParameters());
+                }
+                toolJson.put("function", functionJson);
+                toolsJson.add(toolJson);
+            }
+            body.put("tools", toolsJson);
+        }
 
         // Ollama 使用 stream 字段
         Boolean stream = request.getStream() != null ? request.getStream() : props.getStream().isEnable();
@@ -123,6 +139,20 @@ public class OllamaAdapter implements AiProviderAdapter {
             if (message.hasNonNull("thinking")) {
                 response.setReasoningContent(message.path("thinking").asText());
             }
+            // function calling：解析 tool_calls 数组
+            JsonNode toolCallsNode = message.path("tool_calls");
+            if (toolCallsNode.isArray() && toolCallsNode.size() > 0) {
+                List<AiMessage.ToolCall> toolCalls = new ArrayList<>();
+                for (JsonNode tc : toolCallsNode) {
+                    AiMessage.ToolCall call = new AiMessage.ToolCall();
+                    call.setId(tc.path("id").asText(null));
+                    JsonNode fn = tc.path("function");
+                    call.setName(fn.path("name").asText(null));
+                    call.setArguments(fn.path("arguments").asText(""));
+                    toolCalls.add(call);
+                }
+                response.setToolCalls(toolCalls);
+            }
 
             // Ollama 使用 different field names
             JsonNode evalCount = root.path("eval_count");
@@ -150,10 +180,31 @@ public class OllamaAdapter implements AiProviderAdapter {
         try {
             JsonNode node = objectMapper.readTree(line);
             JsonNode message = node.path("message");
+            // 解析文本内容增量（官方 /api/chat 流式响应 message.content 字段）
             if (message.has("content")) {
                 String content = message.path("content").asText("");
                 if (!content.isEmpty()) {
                     tokenConsumer.accept(content);
+                }
+            }
+            // 解析思考过程增量（官方 /api/chat 流式响应 message.thinking 字段，think=true 时存在）
+            if (message.has("thinking")) {
+                String thinking = message.path("thinking").asText("");
+                if (!thinking.isEmpty()) {
+                    tokenConsumer.accept("[THINKING] " + thinking);
+                }
+            }
+            // 解析工具调用增量（官方 /api/chat 流式响应 message.tool_calls 数组）
+            // 每个 tool_call 含 id、function.name、function.arguments（增量累积）
+            JsonNode toolCallsNode = message.path("tool_calls");
+            if (toolCallsNode.isArray() && toolCallsNode.size() > 0) {
+                for (JsonNode tc : toolCallsNode) {
+                    JsonNode fn = tc.path("function");
+                    String name = fn.path("name").asText(null);
+                    String args = fn.path("arguments").asText("");
+                    if (name != null && !name.isEmpty()) {
+                        tokenConsumer.accept("[TOOL_CALL:" + name + "(" + args + ")]");
+                    }
                 }
             }
             // 如果 done=true，表示流结束
@@ -163,6 +214,94 @@ public class OllamaAdapter implements AiProviderAdapter {
         } catch (Exception ignored) {
             // 非 JSON 行忽略
         }
+    }
+
+    /**
+     * Ollama 流式工具调用解析（去重版本）
+     * <p>
+     * Ollama /api/chat 流式协议中，每条 chunk 的 message.tool_calls 是完整对象
+     * （非 OpenAI 的分片增量格式），重复处理会导致同一 tool_call 被累加多次。
+     * 本方法通过 {@link StreamToolCallAccumulator#isDuplicateOrComplete(int)} 跳过已完成的条目。
+     * </p>
+     */
+    @Override
+    public void parseStreamToolCalls(String line, StreamToolCallAccumulator accumulator) {
+        if (line == null || line.isEmpty() || accumulator == null) {
+            return;
+        }
+        try {
+            JsonNode node = objectMapper.readTree(line);
+            JsonNode message = node.path("message");
+            JsonNode toolCallsNode = message.path("tool_calls");
+            if (!toolCallsNode.isArray() || toolCallsNode.size() == 0) {
+                return;
+            }
+            for (JsonNode tc : toolCallsNode) {
+                int index = tc.path("index").asInt(0);
+                // Ollama 每条 chunk 的 tool_calls 是完整对象，跳过已完成的条目避免重复
+                if (accumulator.isDuplicateOrComplete(index)) {
+                    continue;
+                }
+                // Ollama 格式：id/name/arguments 在顶层，无 function 嵌套（不同于 OpenAI 的 delta 增量格式）
+                AiMessage.ToolCall call = new AiMessage.ToolCall();
+                call.setId(tc.path("id").asText(null));
+                call.setName(tc.path("function").path("name").asText(
+                        tc.path("name").asText(null)));
+                call.setArguments(tc.path("function").path("arguments").asText(
+                        tc.path("arguments").asText("")));
+                accumulator.addCompleteCall(index, call);
+            }
+        } catch (Exception ignored) {
+            // 非 JSON 行或解析失败时忽略
+        }
+    }
+
+    /**
+     * 将 AiMessage 转换为 API 请求体中的 JSON 对象
+     * <p>function calling 场景下：
+     * <ul>
+     *     <li>role=tool 的消息包含 tool_call_id 字段</li>
+     *     <li>role=assistant 且携带 toolCalls 的消息包含 tool_calls 数组</li>
+     * </ul>
+     */
+    private Map<String, Object> toMessageJson(AiMessage msg) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("role", msg.getRole());
+        // role=tool 时必须携带 tool_call_id
+        if ("tool".equals(msg.getRole()) && msg.getToolCallId() != null) {
+            m.put("tool_call_id", msg.getToolCallId());
+        }
+        // assistant 携带 tool_calls 时追加 tool_calls 数组
+        if (MessageRole.ASSISTANT.getValue().equals(msg.getRole())
+                && msg.getToolCalls() != null && !msg.getToolCalls().isEmpty()) {
+            List<Map<String, Object>> toolCallsJson = new ArrayList<>();
+            for (AiMessage.ToolCall tc : msg.getToolCalls()) {
+                Map<String, Object> tcJson = new HashMap<>();
+                tcJson.put("id", tc.getId());
+                Map<String, Object> functionJson = new HashMap<>();
+                functionJson.put("name", tc.getName());
+                functionJson.put("arguments", tc.getArguments());
+                tcJson.put("function", functionJson);
+                toolCallsJson.add(tcJson);
+            }
+            m.put("tool_calls", toolCallsJson);
+            // content 可为空（模型只返回 tool_calls 时 content 通常为 null）
+            if (msg.getContent() != null && !msg.getContent().isEmpty()) {
+                m.put("content", msg.getContent());
+            } else {
+                m.put("content", "");
+            }
+        } else {
+            m.put("content", msg.getContent() != null ? msg.getContent() : "");
+        }
+
+        // reasoning content → Ollama thinking 字段
+        // 官方文档要求：工具调用场景下下一轮请求必须回传 thinking，否则模型行为异常
+        if (MessageRole.ASSISTANT.getValue().equals(msg.getRole())
+                && msg.getReasoningContent() != null && !msg.getReasoningContent().isEmpty()) {
+            m.put("thinking", msg.getReasoningContent());
+        }
+        return m;
     }
 
     /**

@@ -58,6 +58,27 @@ public class ChatRequest {
      */
     private List<ToolDefinition> tools;
 
+    /**
+     * 是否允许并行工具调用（OpenAI/DeepSeek 的 {@code parallel_tool_calls}、Qwen 的 {@code parallel_tool_calls}）。
+     * <p>默认即由模型自行决定；仅当用户请求涉及多个相互独立的工具时可显式开启，如
+     * "查询北京和上海的天气" 可一次返回多个 tool_calls。相互依赖的工具应顺序调用。</p>
+     */
+    private Boolean parallelToolCalls;
+
+    /**
+     * 工具选择策略（OpenAI/DeepSeek/Qwen 兼容的 {@code tool_choice}）。
+     * <p>
+     * 支持如下取值：
+     * <ul>
+     *     <li>{@code "auto"}（默认，模型自主决定是否调用工具）；</li>
+     *     <li>{@code "none"}（禁止调用工具，直接回答）；</li>
+     *     <li>{@code "required"}（强制至少调用一次工具，DeepSeek/OpenAI 支持）；</li>
+     *     <li>对象形式 {@code {"type":"function","function":{"name":"xxx"}}}（强制调用指定工具，Qwen 思考模型不支持）。</li>
+     * </ul>
+     * </p>
+     */
+    private Object toolChoice;
+
     public ChatRequest() {
     }
 
@@ -191,6 +212,22 @@ public class ChatRequest {
 
     public void setTools(List<ToolDefinition> tools) {
         this.tools = tools;
+    }
+
+    public Boolean getParallelToolCalls() {
+        return parallelToolCalls;
+    }
+
+    public void setParallelToolCalls(Boolean parallelToolCalls) {
+        this.parallelToolCalls = parallelToolCalls;
+    }
+
+    public Object getToolChoice() {
+        return toolChoice;
+    }
+
+    public void setToolChoice(Object toolChoice) {
+        this.toolChoice = toolChoice;
     }
 
     @Override

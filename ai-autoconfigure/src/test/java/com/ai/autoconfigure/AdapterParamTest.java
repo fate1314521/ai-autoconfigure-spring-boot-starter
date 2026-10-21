@@ -7,16 +7,24 @@ import com.ai.autoconfigure.adapter.OllamaAdapter;
 import com.ai.autoconfigure.adapter.OpenAiAdapter;
 import com.ai.autoconfigure.adapter.QwenAdapter;
 import com.ai.autoconfigure.exception.AiException;
+import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.model.ChatResponse;
+import com.ai.autoconfigure.model.StreamToolCallAccumulator;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 import com.ai.autoconfigure.properties.AiInstanceProperties;
+import com.ai.autoconfigure.tool.AiTool;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -252,7 +260,66 @@ class AdapterParamTest {
                 .isTrue();
     }
 
+    @Test
+    void deepseek_toolCallHistory_shouldPreserveReasoningContent() {
+        OpenAiAdapter adapter = new OpenAiAdapter();
+        AiMessage assistantWithReasoning = AiMessage.assistant(
+                "正在查询天气...",
+                "我需要调用 get_weather 工具来获取北京今天的天气情况");
+        List<AiMessage.ToolCall> toolCalls = new ArrayList<>();
+        toolCalls.add(new AiMessage.ToolCall("tc-1", "get_weather", "{\"city\":\"北京\"}"));
+        assistantWithReasoning.setToolCalls(toolCalls);
+        ChatRequest request = new ChatRequest("北京天气怎么样？");
+        request.setHistory(new ArrayList<>(Collections.singletonList(assistantWithReasoning)));
+        Map<String, Object> body = adapter.buildRequestBody(request, baseProps("deepseek-chat"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
+        Map<String, Object> lastHistMsg = messages.get(messages.size() - 2);
+        assertThat(lastHistMsg.get("role")).isEqualTo("assistant");
+        assertThat(lastHistMsg).containsKey("reasoning_content");
+        assertThat(lastHistMsg.get("reasoning_content"))
+                .isEqualTo("我需要调用 get_weather 工具来获取北京今天的天气情况");
+        assertThat(lastHistMsg).containsKey("tool_calls");
+    }
+
+    @Test
+    void functionCalling_parallelToolsAndToolChoice_shouldBeTransmitted() throws Exception {
+        // DeepSeek / Qwen / OpenAI 官方均支持 parallel_tool_calls 与 tool_choice
+        OpenAiAdapter adapter = new OpenAiAdapter();
+        AiCustomProperties props = baseProps("deepseek-chat");
+        ChatRequest request = new ChatRequest("北京和上海天气怎么样？");
+        request.setParallelToolCalls(true);
+        request.setToolChoice("auto");
+        Map<String, Object> body = adapter.buildRequestBody(request, props);
+
+        JsonNode node = mapper.readTree(mapper.writeValueAsString(body));
+        assertThat(node.path("parallel_tool_calls").asBoolean()).isTrue();
+        assertThat(node.path("tool_choice").asText()).isEqualTo("auto");
+
+        // 强制指定工具的对象形式
+        ChatRequest forced = new ChatRequest("查天气");
+        Map<String, Object> toolChoiceObj = new HashMap<>();
+        toolChoiceObj.put("type", "function");
+        Map<String, Object> function = new HashMap<>();
+        function.put("name", "get_weather");
+        toolChoiceObj.put("function", function);
+        forced.setToolChoice(toolChoiceObj);
+        Map<String, Object> body2 = adapter.buildRequestBody(forced, props);
+        JsonNode node2 = mapper.readTree(mapper.writeValueAsString(body2));
+        assertThat(node2.path("tool_choice").path("type").asText()).isEqualTo("function");
+        assertThat(node2.path("tool_choice").path("function").path("name").asText()).isEqualTo("get_weather");
+
+        // Qwen 同样透传（继承 OpenAiAdapter）
+        QwenAdapter qwen = new QwenAdapter();
+        ChatRequest qwenReq = new ChatRequest("hi");
+        qwenReq.setParallelToolCalls(false);
+        JsonNode qwenNode = mapper.readTree(
+                mapper.writeValueAsString(qwen.buildRequestBody(qwenReq, baseProps("qwen3-max"))));
+        assertThat(qwenNode.path("parallel_tool_calls").asBoolean()).isFalse();
+    }
+
     // ==================== Qwen ====================
+
 
     @Test
     void qwen_thinkingEnabled_shouldSendEnableThinkingTrue() throws Exception {
@@ -300,6 +367,69 @@ class AdapterParamTest {
         props.setBaseUrl(null);
         assertThat(adapter.buildEndpoint(props))
                 .isEqualTo("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions");
+    }
+
+    @Test
+    void streamToolCallAccumulator_shouldAggregateChunkedArguments() throws Exception {
+        // DeepSeek / Qwen 流式工具调用：tool_calls 分块增量返回，arguments 需按 index 拼接
+        StreamToolCallAccumulator acc = new StreamToolCallAccumulator();
+        OpenAiAdapter adapter = new OpenAiAdapter();
+
+        // chunk 1: index=0 首次返回 id 与 function.name，arguments 为片段 {"city":"北
+        adapter.parseStreamToolCalls(line(0, "call_a", "get_weather", "{\"city\":\"北"), acc);
+        // chunk 2: 同一 index=0 续接 arguments 京"}
+        adapter.parseStreamToolCalls(line(0, null, null, "京\"}"), acc);
+        // 并行工具调用新 index=1
+        adapter.parseStreamToolCalls(line(1, "call_b", "get_time", "{}"), acc);
+
+        assertThat(acc.isStarted()).isTrue();
+        List<AiMessage.ToolCall> calls = acc.resolve();
+        assertThat(calls).hasSize(2);
+        // 按 index 顺序返回
+        assertThat(calls.get(0).getId()).isEqualTo("call_a");
+        assertThat(calls.get(0).getName()).isEqualTo("get_weather");
+        assertThat(calls.get(0).getArguments()).isEqualTo("{\"city\":\"北京\"}");
+        assertThat(calls.get(1).getId()).isEqualTo("call_b");
+        assertThat(calls.get(1).getName()).isEqualTo("get_time");
+        assertThat(calls.get(1).getArguments()).isEqualTo("{}");
+    }
+
+    @Test
+    void streamToolCallAccumulator_shouldBeInheritedByDeepSeekAndQwen() throws Exception {
+        StreamToolCallAccumulator acc = new StreamToolCallAccumulator();
+        new DeepSeekAdapter().parseStreamToolCalls(line(0, "c1", "get_weather", "{\"city\":\"北京\"}"), acc);
+        assertThat(acc.resolve()).hasSize(1);
+        assertThat(acc.resolve().get(0).getName()).isEqualTo("get_weather");
+
+        StreamToolCallAccumulator acc2 = new StreamToolCallAccumulator();
+        new QwenAdapter().parseStreamToolCalls(line(0, "c1", "get_weather", "{\"city\":\"北京\"}"), acc2);
+        assertThat(acc2.resolve()).hasSize(1);
+        assertThat(acc2.resolve().get(0).getId()).isEqualTo("c1");
+    }
+
+    /**
+     * 构造一行 SSE delta 数据（含 tool_calls），用于流式工具调用测试
+     *
+     * @param index 工具调用分片的 index（续接同一工具调用时传相同值）
+     */
+    private String line(int index, String id, String name, String args) throws Exception {
+        ObjectNode delta = mapper.createObjectNode();
+        ArrayNode toolCalls = delta.putArray("tool_calls");
+        ObjectNode tc = toolCalls.addObject();
+        if (id != null) {
+            tc.put("id", id);
+        }
+        tc.put("index", index);
+        ObjectNode fn = tc.putObject("function");
+        if (name != null) {
+            fn.put("name", name);
+        }
+        fn.put("arguments", args);
+        ObjectNode choice = mapper.createObjectNode();
+        choice.set("delta", delta);
+        ObjectNode root = mapper.createObjectNode();
+        root.putArray("choices").add(choice);
+        return mapper.writeValueAsString(root);
     }
 
     // ==================== Ollama ====================
@@ -366,6 +496,107 @@ class AdapterParamTest {
     @Test
     void ollama_healthCheckPath_shouldBeApiTags() {
         assertThat(new OllamaAdapter().getHealthCheckPath()).isEqualTo("/api/tags");
+    }
+
+    @Test
+    void ollama_toMessageJson_shouldIncludeThinkingForAssistantWithReasoning() throws Exception {
+        OllamaAdapter adapter = new OllamaAdapter();
+        AiCustomProperties props = baseProps("qwen3");
+        props.getThinking().setEnable(true);
+
+        // 构造带 reasoningContent + toolCalls 的 assistant 消息（模拟工具调用场景）
+        ChatRequest request = new ChatRequest("查询天气");
+        request.setTools(Arrays.asList(new ChatRequest.ToolDefinition(
+                "get_weather", "查询天气", "{\"type\":\"object\",\"properties\":{}}")));
+        AiMessage assistantWithReasoning = AiMessage.assistant("正在查询...", "这是模型的思考过程");
+        assistantWithReasoning.setToolCalls(Arrays.asList(new AiMessage.ToolCall("call_1", "get_weather", "{}")));
+        request.setHistory(Arrays.asList(
+                AiMessage.user("查询天气"),
+                assistantWithReasoning));
+
+        Map<String, Object> body = adapter.buildRequestBody(request, props);
+        JsonNode msgs = mapper.readTree(mapper.writeValueAsString(body)).path("messages");
+
+        // 第二条 assistant 消息应包含 thinking 和 tool_calls
+        JsonNode assistantMsg = msgs.get(1);
+        assertThat(assistantMsg.path("role").asText()).isEqualTo("assistant");
+        assertThat(assistantMsg.path("thinking").asText()).isEqualTo("这是模型的思考过程");
+        assertThat(assistantMsg.path("tool_calls").isArray()).isTrue();
+        assertThat(assistantMsg.path("tool_calls").get(0).path("function").path("name").asText())
+                .isEqualTo("get_weather");
+    }
+
+    @Test
+    void ollama_toMessageJson_shouldIncludeThinkingWithoutToolCalls() throws Exception {
+        OllamaAdapter adapter = new OllamaAdapter();
+        AiCustomProperties props = baseProps("qwen3");
+
+        ChatRequest request = new ChatRequest("hi");
+        request.setHistory(Arrays.asList(
+                AiMessage.user("hi"),
+                AiMessage.assistant("Hello!", "我在思考这个问题...")));
+
+        Map<String, Object> body = adapter.buildRequestBody(request, props);
+        JsonNode msgs = mapper.readTree(mapper.writeValueAsString(body)).path("messages");
+        JsonNode assistantMsg = msgs.get(1);
+        assertThat(assistantMsg.path("thinking").asText()).isEqualTo("我在思考这个问题...");
+        // 无 tool_calls 时不应报错，content 正常
+        assertThat(assistantMsg.path("content").asText()).isEqualTo("Hello!");
+    }
+
+    @Test
+    void ollama_streamToolCalls_shouldDeduplicateCompleteCalls() throws Exception {
+        OllamaAdapter adapter = new OllamaAdapter();
+        StreamToolCallAccumulator acc = new StreamToolCallAccumulator();
+
+        // Ollama 每条 chunk 的 tool_calls 是完整对象，多次出现同一 index 不应重复累加
+        String chunk1 = ollamaToolCallLine(0, "call_a", "get_weather", "{\"city\":\"北京\"}");
+        String chunk2 = ollamaToolCallLine(0, "call_a", "get_weather", "{\"city\":\"北京\"}"); // 重复 chunk
+
+        adapter.parseStreamToolCalls(chunk1, acc);
+        adapter.parseStreamToolCalls(chunk2, acc);
+
+        List<AiMessage.ToolCall> calls = acc.resolve();
+        assertThat(calls).hasSize(1);
+        assertThat(calls.get(0).getId()).isEqualTo("call_a");
+        assertThat(calls.get(0).getName()).isEqualTo("get_weather");
+    }
+
+    @Test
+    void ollama_streamToolCalls_shouldAccumulateNewCallsInSubsequentChunks() throws Exception {
+        OllamaAdapter adapter = new OllamaAdapter();
+        StreamToolCallAccumulator acc = new StreamToolCallAccumulator();
+
+        // 第一条 chunk：tool_call_0
+        String chunk1 = ollamaToolCallLine(0, "call_a", "get_weather", "{\"city\":\"北京\"}");
+        // 第二条 chunk：tool_call_0 重复 + 新增 tool_call_1
+        String chunk2 = ollamaToolCallLine(1, "call_b", "get_time", "{}");
+
+        adapter.parseStreamToolCalls(chunk1, acc);
+        adapter.parseStreamToolCalls(chunk2, acc);
+
+        List<AiMessage.ToolCall> calls = acc.resolve();
+        assertThat(calls).hasSize(2);
+        assertThat(calls.get(0).getId()).isEqualTo("call_a");
+        assertThat(calls.get(1).getId()).isEqualTo("call_b");
+    }
+
+    /**
+     * 构造 Ollama 流式 tool_calls chunk JSON（message.tool_calls 完整对象格式）
+     */
+    private String ollamaToolCallLine(int index, String id, String name, String args) throws Exception {
+        ObjectNode tc = mapper.createObjectNode();
+        tc.put("index", index);
+        ObjectNode fn = tc.putObject("function");
+        fn.put("name", name);
+        fn.put("arguments", args);
+        tc.put("id", id);
+        tc.put("type", "function");
+        ObjectNode msg = mapper.createObjectNode();
+        msg.set("tool_calls", mapper.convertValue(Arrays.asList(tc), ArrayNode.class));
+        ObjectNode root = mapper.createObjectNode();
+        root.set("message", msg);
+        return mapper.writeValueAsString(root);
     }
 
     // ==================== 注册表 ====================

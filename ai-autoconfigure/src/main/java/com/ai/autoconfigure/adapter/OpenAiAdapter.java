@@ -105,6 +105,15 @@ public class OpenAiAdapter implements AiProviderAdapter {
             body.put("tools", toolsJson);
         }
 
+        // 并行工具调用（官方 parallel_tool_calls：允许多个独立工具一次性返回）
+        if (request.getParallelToolCalls() != null) {
+            body.put("parallel_tool_calls", request.getParallelToolCalls());
+        }
+        // 工具选择策略（官方 tool_choice：auto / none / required / 指定工具对象）
+        if (request.getToolChoice() != null) {
+            body.put("tool_choice", request.getToolChoice());
+        }
+
         return body;
     }
 
@@ -138,6 +147,7 @@ public class OpenAiAdapter implements AiProviderAdapter {
      *     <li>role=tool 的消息包含 tool_call_id 字段</li>
      *     <li>role=assistant 且携带 toolCalls 的消息包含 tool_calls 数组</li>
      * </ul>
+     * 思考模式场景下：assistant 消息携带 reasoning_content（DeepSeek 工具调用场景必须完整回传）
      */
     protected Map<String, Object> toMessageJson(AiMessage msg) {
         Map<String, Object> m = new HashMap<>();
@@ -168,6 +178,11 @@ public class OpenAiAdapter implements AiProviderAdapter {
             }
         } else {
             m.put("content", msg.getContent() != null ? msg.getContent() : "");
+        }
+        // 思考模式：assistant 消息回传 reasoning_content（DeepSeek 官方要求工具调用场景必须完整回传）
+        if (MessageRole.ASSISTANT.getValue().equals(msg.getRole())
+                && msg.getReasoningContent() != null && !msg.getReasoningContent().isEmpty()) {
+            m.put("reasoning_content", msg.getReasoningContent());
         }
         return m;
     }
@@ -268,6 +283,12 @@ public class OpenAiAdapter implements AiProviderAdapter {
 
     @Override
     public void parseStreamLine(String line, Consumer<String> tokenConsumer) {
+        parseStreamLine(line, tokenConsumer, null);
+    }
+
+    @Override
+    public void parseStreamLine(String line, Consumer<String> tokenConsumer,
+                                Consumer<String> reasoningContentConsumer) {
         if (line == null || line.isEmpty() || "null".equals(line)) {
             return;
         }
@@ -275,9 +296,38 @@ public class OpenAiAdapter implements AiProviderAdapter {
             JsonNode node = objectMapper.readTree(line);
             JsonNode choices = node.path("choices");
             if (choices.isArray() && choices.size() > 0) {
-                String delta = choices.get(0).path("delta").path("content").asText("");
-                if (!delta.isEmpty()) {
-                    tokenConsumer.accept(delta);
+                JsonNode delta = choices.get(0).path("delta");
+                // 文本增量
+                String deltaContent = delta.path("content").asText("");
+                if (!deltaContent.isEmpty() && tokenConsumer != null) {
+                    tokenConsumer.accept(deltaContent);
+                }
+                // 推理过程增量（o1/o3/DeepSeek 等推理模型流式返回 delta.reasoning_content）
+                if (reasoningContentConsumer != null) {
+                    String deltaReasoning = delta.path("reasoning_content").asText("");
+                    if (!deltaReasoning.isEmpty()) {
+                        reasoningContentConsumer.accept(deltaReasoning);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // 非 JSON 行忽略
+        }
+    }
+
+    @Override
+    public void parseStreamToolCalls(String line, com.ai.autoconfigure.model.StreamToolCallAccumulator accumulator) {
+        if (line == null || line.isEmpty() || accumulator == null) {
+            return;
+        }
+        try {
+            JsonNode node = objectMapper.readTree(line);
+            JsonNode choices = node.path("choices");
+            if (choices.isArray() && choices.size() > 0) {
+                JsonNode delta = choices.get(0).path("delta");
+                // 有 tool_calls 增量时才聚合（普通文本增量走到 parseStreamLine）
+                if (delta.path("tool_calls").isArray() && delta.path("tool_calls").size() > 0) {
+                    accumulator.accumulate(delta);
                 }
             }
         } catch (Exception ignored) {

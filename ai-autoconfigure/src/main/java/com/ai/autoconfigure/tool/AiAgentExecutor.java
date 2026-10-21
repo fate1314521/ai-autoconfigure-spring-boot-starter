@@ -217,12 +217,17 @@ public class AiAgentExecutor {
             loopRequest.setMaxTokens(request.getMaxTokens());
             loopRequest.setTemperature(request.getTemperature());
             loopRequest.setTools(request.getTools());
+            loopRequest.setParallelToolCalls(request.getParallelToolCalls());
+            loopRequest.setToolChoice(request.getToolChoice());
 
             // 调用模型
             lastResponse = aiClient.chat(loopRequest);
 
             // 本轮 assistant 消息
-            AiMessage assistantMsg = AiMessage.assistant(lastResponse.getContent());
+            // 保留 reasoningContent（DeepSeek 工具调用场景下必须回传上一轮推理内容）
+            AiMessage assistantMsg = lastResponse.getReasoningContent() != null && !lastResponse.getReasoningContent().isEmpty()
+                    ? AiMessage.assistant(lastResponse.getContent(), lastResponse.getReasoningContent())
+                    : AiMessage.assistant(lastResponse.getContent());
             if (lastResponse.hasToolCalls()) {
                 assistantMsg.setToolCalls(lastResponse.getToolCalls());
             }

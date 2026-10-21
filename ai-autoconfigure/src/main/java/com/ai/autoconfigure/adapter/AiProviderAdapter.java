@@ -2,6 +2,7 @@ package com.ai.autoconfigure.adapter;
 
 import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.model.ChatResponse;
+import com.ai.autoconfigure.model.StreamToolCallAccumulator;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 
 import java.util.Map;
@@ -69,6 +70,39 @@ public interface AiProviderAdapter {
      * @param tokenConsumer 增量内容消费者
      */
     void parseStreamLine(String line, Consumer<String> tokenConsumer);
+
+    /**
+     * 解析 SSE 流式响应的一行数据（含 reasoning_content 捕获）
+     * <p>
+     * OpenAI 兼容流式响应中 delta.reasoning_content 字段携带推理过程增量，
+     * 此重载允许调用方同时收集 content 和 reasoning_content。
+     * 默认实现委托给 {@link #parseStreamLine(String, Consumer)}，子类可按需覆盖。
+     * </p>
+     *
+     * @param line                  SSE 数据行（已去除 "data: " 前缀）
+     * @param tokenConsumer         文本增量消费者
+     * @param reasoningContentConsumer 推理过程增量消费者（可为 null，忽略该字段）
+     */
+    default void parseStreamLine(String line, Consumer<String> tokenConsumer,
+                                 Consumer<String> reasoningContentConsumer) {
+        parseStreamLine(line, tokenConsumer);
+    }
+
+    /**
+     * 从一行 SSE data 中提取流式工具调用（tool_calls）增量并聚合到 accumulator。
+     * <p>
+     * 流式工具调用（DeepSeek / Qwen 思考+工具调用场景）中，tool_calls 的
+     * {@code function.name} 首次 chunk 返回、{@code function.arguments} 以 JSON 片段
+     * 分块增量返回，需按 {@code index} 合并后才能得到完整调用参数。
+     * 默认实现为空（不解析），OpenAI 兼容适配器（含 DeepSeek / Qwen）覆盖此方法。
+     * </p>
+     *
+     * @param line        SSE 数据行（已去除 "data: " 前缀）
+     * @param accumulator 工具调用增量聚合器（流式过程中持续累计，供结束后 resolve()）
+     */
+    default void parseStreamToolCalls(String line, StreamToolCallAccumulator accumulator) {
+        // 默认不解析，由 OpenAI 兼容适配器覆盖
+    }
 
     /**
      * 应用思考模式（推理）参数到请求体

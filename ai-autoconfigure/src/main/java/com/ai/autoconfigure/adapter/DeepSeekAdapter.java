@@ -4,6 +4,7 @@ import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -20,7 +21,9 @@ import java.util.Map;
  *         服务端兼容映射 low/medium→high、xhigh→max，thinking.level 原样透传即可；
  *         level=none 不在官方取值内，按语义映射为关闭思考模式（thinking.type=disabled）；</li>
  *     <li>{@code max_tokens} 官方仍有效（与 OpenAI 不同，无需 max_completion_tokens）；</li>
- *     <li>思考模式响应通过 {@code reasoning_content} 字段返回思考过程。</li>
+ *     <li>思考模式下不支持 {@code temperature}、{@code presence_penalty}、
+ *         {@code frequency_penalty} 参数（设置不会报错，但也不生效）；</li>
+ *     <li>工具调用场景下必须完整回传 {@code reasoning_content} 给 API，否则返回 400。</li>
  * </ul>
  * </p>
  *
@@ -43,6 +46,22 @@ public class DeepSeekAdapter extends OpenAiAdapter {
             base = base.substring(0, base.length() - 1);
         }
         return base + "/chat/completions";
+    }
+
+    /**
+     * DeepSeek 思考模式不支持 {@code temperature}、{@code presence_penalty}、
+     * {@code frequency_penalty}（官方文档：设置不会报错，但也不生效）。
+     * <p>覆盖父类以跳过 temperature，避免向接口传递无效参数。</p>
+     */
+    @Override
+    protected void applyModelParams(Map<String, Object> body, ChatRequest request, AiCustomProperties props,
+                                    String model, Integer maxTokens, Double temperature) {
+        // DeepSeek 官方：思考模式下 temperature 无效，非思考模式下 max_tokens 仍有效
+        // 统一跳过 temperature（由 applyThinking 单独控制 thinking 开关）
+        if (maxTokens != null) {
+            body.put("max_tokens", maxTokens);
+        }
+        // temperature 在 DeepSeek 所有场景下均不发送（思考模式不支持，非思考模式有默认值）
     }
 
     /**
