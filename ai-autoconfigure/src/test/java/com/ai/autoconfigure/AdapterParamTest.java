@@ -6,6 +6,7 @@ import com.ai.autoconfigure.adapter.DeepSeekAdapter;
 import com.ai.autoconfigure.adapter.OllamaAdapter;
 import com.ai.autoconfigure.adapter.OpenAiAdapter;
 import com.ai.autoconfigure.adapter.QwenAdapter;
+import com.ai.autoconfigure.adapter.VolcEngineAdapter;
 import com.ai.autoconfigure.exception.AiException;
 import com.ai.autoconfigure.model.AiMessage;
 import com.ai.autoconfigure.model.ChatRequest;
@@ -434,6 +435,114 @@ class AdapterParamTest {
         return mapper.writeValueAsString(root);
     }
 
+    // ==================== VolcEngine ====================
+
+    @Test
+    void volcengine_endpoint_shouldUseDefaultBaseUrl() {
+        VolcEngineAdapter adapter = new VolcEngineAdapter();
+        AiCustomProperties props = baseProps("ep-doubao-seed-1-6");
+        props.setBaseUrl(null);
+        assertThat(adapter.buildEndpoint(props))
+                .isEqualTo("https://ark.cn-beijing.volces.com/api/v3/chat/completions");
+    }
+
+    @Test
+    void volcengine_endpoint_customBaseUrl() {
+        VolcEngineAdapter adapter = new VolcEngineAdapter();
+        AiCustomProperties props = baseProps("ep-doubao");
+        props.setBaseUrl("https://ark.cn-shanghai.volces.com/api/v3");
+        assertThat(adapter.buildEndpoint(props))
+                .isEqualTo("https://ark.cn-shanghai.volces.com/api/v3/chat/completions");
+    }
+
+    @Test
+    void volcengine_thinkingEnabledWithToolCalls_shouldSendThinkingTypeAndTools() throws Exception {
+        VolcEngineAdapter adapter = new VolcEngineAdapter();
+        AiCustomProperties props = baseProps("ep-doubao-seed-1-6-thinking");
+        props.getThinking().setEnable(true);
+        // ep-xxx-thinking 后缀为火山方舟推理模型命名约定，需注册为推理模型关键词
+        props.setReasoningModelKeywords(Arrays.asList("r1", "deepseek-r", "thinking"));
+
+        ChatRequest request = new ChatRequest("查天气");
+        request.setTools(Arrays.asList(new ChatRequest.ToolDefinition(
+                "get_weather", "查询天气", "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}")));
+        Map<String, Object> body = adapter.buildRequestBody(request, props);
+        adapter.applyThinking(body, request, props);
+
+        JsonNode node = mapper.readTree(mapper.writeValueAsString(body));
+        // thinking.type = enabled（火山方舟格式）
+        assertThat(node.path("thinking").path("type").asText()).isEqualTo("enabled");
+        assertThat(node.has("reasoning_effort")).isFalse();
+        // tools 正常透传（OpenAI 兼容格式）
+        assertThat(node.path("tools").isArray()).isTrue();
+        assertThat(node.path("tools").get(0).path("function").path("name").asText()).isEqualTo("get_weather");
+        // 火山方舟推理模型不发送 temperature，改用 max_completion_tokens
+        assertThat(node.has("temperature")).isFalse();
+        assertThat(node.path("max_completion_tokens").asInt()).isEqualTo(1024);
+    }
+
+    @Test
+    void volcengine_thinkingDisabled_shouldSendDisabledAndNoTemperature() throws Exception {
+        VolcEngineAdapter adapter = new VolcEngineAdapter();
+        AiCustomProperties props = baseProps("ep-doubao-seed-1-6-thinking");
+        props.getThinking().setEnable(false);
+        props.setReasoningModelKeywords(Arrays.asList("r1", "deepseek-r", "thinking"));
+
+        Map<String, Object> body = adapter.buildRequestBody(
+                new ChatRequest("hi"), props);
+        adapter.applyThinking(body, new ChatRequest("hi"), props);
+
+        JsonNode node = mapper.readTree(mapper.writeValueAsString(body));
+        assertThat(node.path("thinking").path("type").asText()).isEqualTo("disabled");
+        assertThat(node.has("temperature")).isFalse();
+        assertThat(node.path("max_completion_tokens").asInt()).isEqualTo(1024);
+    }
+
+    @Test
+    void volcengine_toolCallHistory_shouldPreserveReasoningContent() {
+        VolcEngineAdapter adapter = new VolcEngineAdapter();
+        AiMessage assistantWithReasoning = AiMessage.assistant(
+                "正在查询天气...",
+                "我需要调用 get_weather 工具来获取北京今天的天气情况");
+        List<AiMessage.ToolCall> toolCalls = new ArrayList<>();
+        toolCalls.add(new AiMessage.ToolCall("tc-1", "get_weather", "{\"city\":\"北京\"}"));
+        assistantWithReasoning.setToolCalls(toolCalls);
+        ChatRequest request = new ChatRequest("北京天气怎么样？");
+        request.setHistory(new ArrayList<>(Collections.singletonList(assistantWithReasoning)));
+        Map<String, Object> body = adapter.buildRequestBody(request, baseProps("ep-doubao-seed-1-6-thinking"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> messages = (List<Map<String, Object>>) body.get("messages");
+        Map<String, Object> lastHistMsg = messages.get(messages.size() - 2);
+        assertThat(lastHistMsg.get("role")).isEqualTo("assistant");
+        assertThat(lastHistMsg).containsKey("reasoning_content");
+        assertThat(lastHistMsg).containsKey("tool_calls");
+    }
+
+    @Test
+    void volcengine_parallelToolsAndToolChoice_shouldBeTransmitted() throws Exception {
+        VolcEngineAdapter adapter = new VolcEngineAdapter();
+        AiCustomProperties props = baseProps("ep-doubao-seed-1-6");
+        ChatRequest request = new ChatRequest("北京和上海天气怎么样？");
+        request.setParallelToolCalls(true);
+        request.setToolChoice("auto");
+        Map<String, Object> body = adapter.buildRequestBody(request, props);
+
+        JsonNode node = mapper.readTree(mapper.writeValueAsString(body));
+        assertThat(node.path("parallel_tool_calls").asBoolean()).isTrue();
+        assertThat(node.path("tool_choice").asText()).isEqualTo("auto");
+    }
+
+    @Test
+    void volcengine_streamToolCalls_shouldAggregateCorrectly() throws Exception {
+        StreamToolCallAccumulator acc = new StreamToolCallAccumulator();
+        VolcEngineAdapter adapter = new VolcEngineAdapter();
+        adapter.parseStreamToolCalls(line(0, "call_a", "get_weather", "{\"city\":\"北京\"}"), acc);
+        List<AiMessage.ToolCall> calls = acc.resolve();
+        assertThat(calls).hasSize(1);
+        assertThat(calls.get(0).getName()).isEqualTo("get_weather");
+        assertThat(calls.get(0).getId()).isEqualTo("call_a");
+    }
+
     // ==================== Ollama ====================
 
     @Test
@@ -608,7 +717,7 @@ class AdapterParamTest {
         AiProviderAdapterRegistry registry = new AiProviderAdapterRegistry();
         AiClientFactory_shouldExposeBuiltins(registry);
 
-        assertThat(registry.getProviderNames()).containsExactlyInAnyOrder("openai", "deepseek", "qwen", "ollama");
+        assertThat(registry.getProviderNames()).containsExactlyInAnyOrder("openai", "deepseek", "qwen", "ollama", "volcengine");
         assertThat(registry.getAdapter("OpenAI")).isInstanceOf(OpenAiAdapter.class);
         assertThat(registry.contains("deepseek")).isTrue();
 

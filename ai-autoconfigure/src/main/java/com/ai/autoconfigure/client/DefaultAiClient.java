@@ -74,18 +74,8 @@ public class DefaultAiClient implements AiClient, InitializingBean {
 
     private static final Logger log = LoggerFactory.getLogger(DefaultAiClient.class);
 
-    /** 兜底默认会话ID（未配置 spring.ai.custom.default-session-id 时使用） */
-    private static final String FALLBACK_SESSION_ID = "default";
-
     /** 嵌入能力未启用时的错误码 */
     private static final String EMBEDDING_DISABLED = "AI_EMBEDDING_DISABLED";
-
-    /**
-     * 错误响应体最大读取字节数（8KB）。
-     * 使用 EntityUtils.toString(entity, charset, maxLen) 限制读取量，
-     * 防止模型返回超长错误信息时导致内存溢出。
-     */
-    private static final long MAX_ERROR_BODY_SIZE = 8192L;
 
     /** Resilience4j 熔断器类名（optional 依赖存在性探测） */
     private static final String CIRCUIT_BREAKER_CLASS = "io.github.resilience4j.circuitbreaker.CircuitBreaker";
@@ -188,7 +178,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                         // 错误响应读取完整响应体用于异常信息，不进入流式解析
                         // 限制最大读取量防止超长错误体导致内存溢出
                         String errorBody = httpResponse.getEntity() != null
-                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8, (int) MAX_ERROR_BODY_SIZE) : "";
+                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8, (int) properties.getMaxErrorBodySize()) : "";
                         checkStatus(code, errorBody);
                     }
                     if (httpResponse.getEntity() == null) {
@@ -203,7 +193,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                         }
                         // SSE 协议：剥离 "data:" 前缀，"[DONE]" 表示流结束
                         if (line.startsWith("data:")) {
-                            line = line.substring(5).trim();
+                            line = line.substring("data:".length()).trim();
                         }
                         if (line.isEmpty() || "[DONE]".equals(line)) {
                             continue;
@@ -260,7 +250,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                     if (code >= 400) {
                         // 错误响应限制读取量，防止超长错误体导致内存溢出
                         String errorBody = httpResponse.getEntity() != null
-                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8, (int) MAX_ERROR_BODY_SIZE) : "";
+                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8, (int) properties.getMaxErrorBodySize()) : "";
                         checkStatus(code, errorBody);
                     }
                     if (httpResponse.getEntity() == null) {
@@ -274,7 +264,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                             return;
                         }
                         if (line.startsWith("data:")) {
-                            line = line.substring(5).trim();
+                            line = line.substring("data:".length()).trim();
                         }
                         if (line.isEmpty() || "[DONE]".equals(line)) {
                             continue;
@@ -334,7 +324,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
      * 构建流式事件 ID（sessionId + 序号），用于断点续传的 Last-Event-ID
      */
     private String buildEventId(String sessionId, int seq) {
-        String sid = sessionId != null ? sessionId : "default";
+        String sid = sessionId != null && !sessionId.isEmpty() ? sessionId : properties.getDefaultSessionId();
         return sid + "-" + seq;
     }
 
@@ -741,10 +731,7 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         if (sessionId != null && !sessionId.isEmpty()) {
             return sessionId;
         }
-        if (properties.getDefaultSessionId() != null && !properties.getDefaultSessionId().isEmpty()) {
-            return properties.getDefaultSessionId();
-        }
-        return FALLBACK_SESSION_ID;
+        return properties.getDefaultSessionId();
     }
 
     /**
@@ -810,10 +797,10 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         }
         validateRange("timeout", properties.getTimeout(), 1);
         // 推理模型（o1/o3 系列等）生成较慢，若 timeout 偏低则发出启动警告
-        if (properties.getTimeout() < 45000 && isReasoningModel(properties.getModelName())) {
-            log.warn("[AI] 当前模型 {} 为推理模型，但 spring.ai.custom.timeout={}ms 偏低，"
-                    + "可能导致生成未完成即超时。建议将 timeout 调整至 60000ms 以上。",
-                    properties.getModelName(), properties.getTimeout());
+        if (properties.getTimeout() < properties.getReasoningModelMinTimeout() && isReasoningModel(properties.getModelName())) {
+            log.warn("[AI] 当前模型 {} 为推理模型，但 spring.ai.custom.timeout={}ms 低于配置的最低建议值 {}ms，"
+                    + "可能导致生成未完成即超时。建议将 timeout 调整至合理范围。",
+                    properties.getModelName(), properties.getTimeout(), properties.getReasoningModelMinTimeout());
         }
         validateRange("max-connect", properties.getMaxConnect(), 1);
         validateRange("max-tokens", properties.getMaxTokens(), 1);
@@ -861,14 +848,31 @@ public class DefaultAiClient implements AiClient, InitializingBean {
 
     /**
      * 检测模型名称是否为推理模型（o1/o3 系列等），用于启动时超时预警。
-     * <p>匹配规则：模型名中包含 o1、o3、deepseek-r1 等特征词（不区分大小写）。</p>
+     * <p>先进行前缀匹配（{@code startsWith}，更精确），再进行关键词子串匹配；
+     * 业务方可通过 {@code spring.ai.custom.reasoning-model-prefixes} 和
+     * {@code spring.ai.custom.reasoning-model-keywords} 配置列表动态扩展。</p>
      */
     private boolean isReasoningModel(String modelName) {
         if (modelName == null || modelName.isEmpty()) {
             return false;
         }
         String lower = modelName.toLowerCase();
-        return lower.contains("o1") || lower.contains("o3")
-                || lower.contains("r1") || lower.contains("deepseek-r");
+        List<String> prefixes = properties.getReasoningModelPrefixes();
+        if (prefixes != null) {
+            for (String prefix : prefixes) {
+                if (lower.startsWith(prefix)) {
+                    return true;
+                }
+            }
+        }
+        List<String> keywords = properties.getReasoningModelKeywords();
+        if (keywords != null) {
+            for (String keyword : keywords) {
+                if (lower.contains(keyword)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

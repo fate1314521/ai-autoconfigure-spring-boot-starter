@@ -5,6 +5,7 @@ import com.ai.autoconfigure.adapter.DeepSeekAdapter;
 import com.ai.autoconfigure.adapter.OllamaAdapter;
 import com.ai.autoconfigure.adapter.OpenAiAdapter;
 import com.ai.autoconfigure.adapter.QwenAdapter;
+import com.ai.autoconfigure.adapter.VolcEngineAdapter;
 import com.ai.autoconfigure.exception.AiException;
 import com.ai.autoconfigure.interceptor.AiRequestInterceptor;
 import com.ai.autoconfigure.properties.AiCustomProperties;
@@ -43,11 +44,12 @@ public final class AiClientFactory {
     /**
      * 创建全部内置厂商适配器（用于初始化 {@link com.ai.autoconfigure.adapter.AiProviderAdapterRegistry}）
      *
-     * @return 内置适配器列表：openai / deepseek / qwen / ollama
+     * @return 内置适配器列表：openai / deepseek / qwen / ollama / volcengine
      */
     public static List<AiProviderAdapter> createBuiltInAdapters() {
         return new ArrayList<>(Arrays.asList(
-                new OpenAiAdapter(), new DeepSeekAdapter(), new QwenAdapter(), new OllamaAdapter()));
+                new OpenAiAdapter(), new DeepSeekAdapter(), new QwenAdapter(),
+                new OllamaAdapter(), new VolcEngineAdapter()));
     }
 
     /**
@@ -56,7 +58,7 @@ public final class AiClientFactory {
      * 自定义厂商不走此方法，请通过 {@link com.ai.autoconfigure.adapter.AiProviderAdapterRegistry} 注册。
      * </p>
      *
-     * @param provider 厂商标识：openai / deepseek / qwen / ollama
+     * @param provider 厂商标识：openai / deepseek / qwen / ollama / volcengine
      * @return 适配器实例
      * @throws AiException 不支持的内置厂商时抛出
      */
@@ -71,19 +73,25 @@ public final class AiClientFactory {
                 return new QwenAdapter();
             case "ollama":
                 return new OllamaAdapter();
+            case "volcengine":
+                return new VolcEngineAdapter();
             default:
                 throw new AiException("AI_PROVIDER_UNSUPPORTED",
-                        "不支持的 provider: " + provider + "，当前支持: openai / deepseek / qwen / ollama");
+                        "不支持的 provider: " + provider + "，当前支持: openai / deepseek / qwen / ollama / volcengine");
         }
     }
 
     /**
      * 根据配置创建嵌入适配器（未启用或未配置嵌入模型时返回 null）
      * <p>
-     * 内置厂商（openai / qwen）兼容 OpenAI embeddings 协议自动创建，
+     * 内置厂商（openai / qwen / volcengine）兼容 OpenAI embeddings 协议自动创建，
      * ollama 使用独立协议实现；DeepSeek 官方 API 未提供 embeddings 接口（详见 api-docs.deepseek.com），
      * 与自定义厂商一样不做猜测，需业务方注册 {@link AiEmbeddingAdapter} Bean
      * （兼容 OpenAI 协议时可直接注册 OpenAiEmbeddingAdapter）。
+     * </p>
+     * <p>
+     * 注意：火山方舟多模态向量化模型（doubao-embedding-vision）不兼容 OpenAI 协议，
+     * 需使用方舟 SDK，本方法仅支持旧版文本向量化模型。
      * </p>
      *
      * @param props 配置属性
@@ -98,8 +106,10 @@ public final class AiClientFactory {
         if ("ollama".equals(provider)) {
             return new OllamaEmbeddingAdapter();
         }
-        if ("openai".equals(provider) || "qwen".equals(provider)) {
-            // openai / qwen 兼容 OpenAI embeddings 协议
+        if ("openai".equals(provider) || "qwen".equals(provider) || "volcengine".equals(provider)) {
+            // openai / qwen / volcengine 兼容 OpenAI embeddings 协议
+            // 注：火山方舟多模态向量化模型（doubao-embedding-vision）不兼容 OpenAI 协议，
+            //     如需使用请通过 AiEmbeddingAdapter Bean 自行注册
             return new OpenAiEmbeddingAdapter();
         }
         // deepseek 及自定义厂商：官方无 embeddings 接口或协议未知，需业务方注册 AiEmbeddingAdapter Bean

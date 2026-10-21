@@ -2,7 +2,10 @@ package com.ai.autoconfigure.properties;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -112,6 +115,33 @@ public class AiCustomProperties {
 
     /** 多实例配置：实例名 -> 实例属性，未配置的字段继承全局 */
     private Map<String, AiInstanceProperties> instances = new LinkedHashMap<>();
+
+    /**
+     * 推理模型名称前缀列表，用于启动超时预警检测。
+     * <p>默认包含 OpenAI 推理系列（o1/o3/o4/gpt-5）；业务方使用其他推理模型时请追加前缀，
+     * 例如 {@code spring.ai.custom.reasoning-model-prefixes: ["deepseek-r", "claude-opus"]}</p>
+     */
+    private List<String> reasoningModelPrefixes = new ArrayList<>(Arrays.asList(
+            "o1", "o3", "o4", "gpt-5"));
+
+    /**
+     * 推理模型名称关键词列表（子串匹配），与 {@link #reasoningModelPrefixes} 配合使用。
+     * <p>默认包含 deepseek-r 系列；业务方可追加自定义关键词。</p>
+     */
+    private List<String> reasoningModelKeywords = new ArrayList<>(Arrays.asList(
+            "r1", "deepseek-r"));
+
+    /**
+     * 推理模型最低建议超时毫秒数，低于此值时启动阶段输出 WARN。
+     * <p>默认 45000ms；推理模型生成较慢，建议业务方将其 timeout 配置于此值以上。</p>
+     */
+    private int reasoningModelMinTimeout = 45000;
+
+    /**
+     * 错误响应体最大读取字节数，防止模型返回超长错误信息导致内存溢出。
+     * <p>默认 8192 字节（8KB）；业务方可根据实际错误响应大小调整。</p>
+     */
+    private long maxErrorBodySize = 8192L;
 
     // ==================== Getter / Setter ====================
 
@@ -361,5 +391,37 @@ public class AiCustomProperties {
 
     public void setRag(RagProperties rag) {
         this.rag = rag;
+    }
+
+    public List<String> getReasoningModelPrefixes() {
+        return reasoningModelPrefixes;
+    }
+
+    public void setReasoningModelPrefixes(List<String> reasoningModelPrefixes) {
+        this.reasoningModelPrefixes = reasoningModelPrefixes;
+    }
+
+    public List<String> getReasoningModelKeywords() {
+        return reasoningModelKeywords;
+    }
+
+    public void setReasoningModelKeywords(List<String> reasoningModelKeywords) {
+        this.reasoningModelKeywords = reasoningModelKeywords;
+    }
+
+    public int getReasoningModelMinTimeout() {
+        return reasoningModelMinTimeout;
+    }
+
+    public void setReasoningModelMinTimeout(int reasoningModelMinTimeout) {
+        this.reasoningModelMinTimeout = reasoningModelMinTimeout;
+    }
+
+    public long getMaxErrorBodySize() {
+        return maxErrorBodySize;
+    }
+
+    public void setMaxErrorBodySize(long maxErrorBodySize) {
+        this.maxErrorBodySize = maxErrorBodySize;
     }
 }

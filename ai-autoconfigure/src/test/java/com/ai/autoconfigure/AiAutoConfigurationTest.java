@@ -89,7 +89,7 @@ class AiAutoConfigurationTest {
                 .run(context -> {
                     AiProviderAdapterRegistry registry = context.getBean(AiProviderAdapterRegistry.class);
                     assertThat(registry.getProviderNames())
-                            .containsExactlyInAnyOrder("openai", "deepseek", "qwen", "ollama");
+                            .containsExactlyInAnyOrder("openai", "deepseek", "qwen", "ollama", "volcengine");
                     assertThat(registry.getAdapter("openai")).isInstanceOf(OpenAiAdapter.class);
                     // 不区分大小写
                     assertThat(registry.getAdapter("DeepSeek")).isInstanceOf(DeepSeekAdapter.class);

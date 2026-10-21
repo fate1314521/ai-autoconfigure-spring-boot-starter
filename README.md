@@ -3,7 +3,7 @@
 开箱即用的 AI 大模型 Spring Boot Starter。业务项目只需引入 Maven 依赖 + YAML 简单配置，无需编写任何 Bean 注册代码，即可直接注入 `AiClient` 使用 AI 能力（同步、多轮、SSE 流式、模板对话、文本向量化、多实例切换、Function Calling Agent）。
 
 - 兼容 Spring Boot **2.7.x / 3.x**（同时提供 `AutoConfiguration.imports` 与 `spring.factories` 注册）
-- 多厂商适配器模式：`openai` / `deepseek` / `qwen` / `ollama`，新增厂商零侵入
+- 多厂商适配器模式：`openai` / `deepseek` / `qwen` / `ollama` / `volcengine`，新增厂商零侵入
 - 内置连接池、超时、代理、重试、请求日志（api-key 自动脱敏）、健康检查、多会话历史隔离
 - 思考模式（推理）、自定义参数透传、预设消息模板、Redis 会话持久化、多 AI 实例、向量嵌入
 - Function Calling Agent 循环：实现 `AiTool` 接口注册为 Bean，模型自动调用工具并编排多轮对话
@@ -21,7 +21,7 @@ ai-autoconfigure-parent (根聚合 POM，版本与依赖管理)
 ├── ai-autoconfigure                            # 自动配置核心模块（jar）
 │   └── com.ai.autoconfigure
 │       ├── AiAutoConfiguration                 # 自动配置主类（@ConditionalOnProperty/Class）
-│       ├── adapter                             # 多厂商适配器（OpenAi/DeepSeek/Qwen/Ollama + 注册表）
+│       ├── adapter                             # 多厂商适配器（OpenAi/DeepSeek/Qwen/Ollama/VolcEngine + 注册表）
 │       ├── client                              # AiClient / DefaultAiClient / AiClientRegistry / 熔断
 │       ├── exception                           # AiException 异常体系（connect/auth/rate-limit/response）
 │       ├── health                              # AiHealthIndicator 健康检查
@@ -71,6 +71,10 @@ spring:
       base-url: https://api.openai.com/v1
       model-name: gpt-3.5-turbo
       timeout: 60000              # HTTP 超时毫秒；推理模型建议 60000ms+，普通对话模型可用 30000ms
+      reasoning-model-prefixes: [o1, o3, o4, gpt-5]  # 推理模型名称前缀（前缀匹配）
+      reasoning-model-keywords: [r1, deepseek-r]       # 推理模型关键词（子串匹配，补充前缀未覆盖的模型）
+      reasoning-model-min-timeout: 45000               # 推理模型最低建议超时毫秒（低于此值时 warn 提醒）
+      max-error-body-size: 8192                        # 错误响应体最大读取字节数（防内存溢出）
       max-connect: 10             # 连接池最大连接数
       pool-acquire-timeout: 10000 # 连接池排队获取超时毫秒（池耗尽时快速失败）
       idle-evict-seconds: 30      # 空闲连接驱逐间隔秒数（应短于防火墙空闲超时）
@@ -252,6 +256,7 @@ spring:
 | `deepseek` | `"thinking": {"type": "enabled"/"disabled"}` 或 `reasoning_effort` | `high` / `max`（`low`/`medium`/`xhigh` 由服务端兼容映射；`none` 自动映射为关闭思考） | 默认 enabled；配 `level` 时走 `reasoning_effort`（同时开启思考） |
 | `qwen` | `enable_thinking: true/false` | —（可另配 `reasoning_effort`） | qwen3 等混合思考模型必须显式设置；true 需配合流式输出 |
 | `ollama` | `think: true/false/<字符串等级>` | 模型定义（如 `low` / `medium` / `high`，可用 `/api/show` 查询） | 显式 false 关闭思考型模型的默认思考 |
+| `volcengine` | `"thinking": {"type": "enabled"/"disabled"}` | —（不响应 `reasoning_effort`） | 深度思考模型（doubao-seed-1.6-* 等）默认自动开启；显式 false 关闭思考必须发送 `disabled` |
 
 请求级覆盖：`request.setThinking(false)` 可对单次请求关闭思考模式（优先于全局配置）。
 
@@ -385,7 +390,7 @@ spring:
         # api-key: sk-xxx                    # 可选，默认回退全局 api-key
 ```
 
-> 各厂商常用嵌入模型：openai `text-embedding-3-small` / qwen `text-embedding-v3` / ollama `bge-m3`
+> 各厂商常用嵌入模型：openai `text-embedding-3-small` / qwen `text-embedding-v3` / ollama `bge-m3` / 火山方舟（旧版文本）`doubao-embedding-text-240715`；注意火山方舟多模态向量化模型（doubao-embedding-vision）不兼容 OpenAI 协议，需使用方舟 SDK。
 
 ### 2. 使用
 
@@ -817,6 +822,7 @@ spring:
 | `deepseek` | `https://api.deepseek.com` | `deepseek-chat` / `deepseek-reasoner` | `thinking: {type}` / `reasoning_effort` |
 | `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-turbo` / `qwen-plus` / `qwen3-*` | `enable_thinking` |
 | `ollama` | `http://localhost:11434`（可省略） | `llama3` / `qwen3` 等 | `think` |
+| `volcengine` | `https://ark.cn-beijing.volces.com/api/v3`（可省略） | `doubao-seed-1.6-*` / `deepseek-r1` / `doubao-pro-32k` | `thinking: {type}` |
 
 ### 自定义厂商扩展（无需修改 starter）
 
@@ -878,6 +884,10 @@ spring:
 | `auth-header` | `Authorization` | 鉴权头名称（网关类服务可改 `api-key` / `x-api-key`） |
 | `auth-value-prefix` | `Bearer ` | 鉴权值前缀（可设为空串发送裸 key） |
 | `default-session-id` | `default` | 默认会话ID |
+| `reasoning-model-prefixes` | `[o1, o3, o4, gpt-5]` | 推理模型名称前缀列表（前缀匹配，命中时自动改用 max_completion_tokens 并跳过 temperature） |
+| `reasoning-model-keywords` | `[r1, deepseek-r]` | 推理模型关键词列表（子串匹配，补充前缀未覆盖的推理模型） |
+| `reasoning-model-min-timeout` | `45000` | 推理模型最低建议超时毫秒；低于此值时打印 warn 日志提醒调大 timeout |
+| `max-error-body-size` | `8192` | 错误响应体最大读取字节数，限制 HttpClient 读取量防止 OOM |
 | `custom-params` | 无 | 全局自定义参数（合并进请求体顶层） |
 | `templates` | 无 | 预设消息模板：模板名 -> 模板文本 |
 | `thinking.enable` / `thinking.level` | 无 | 思考模式开关与强度 |
@@ -974,6 +984,12 @@ spring:
       # ==================== 会话 ====================
       default-session-id: default         # 未显式指定 sessionId 时使用
 
+      # ==================== 推理模型动态检测 ====================
+      reasoning-model-prefixes: [o1, o3, o4, gpt-5]  # 推理模型名称前缀（前缀匹配）
+      reasoning-model-keywords: [r1, deepseek-r]       # 推理模型关键词（子串匹配，补充前缀未覆盖的模型）
+      reasoning-model-min-timeout: 45000               # 推理模型最低建议超时毫秒（低于此值时 warn 提醒）
+      max-error-body-size: 8192                        # 错误响应体最大读取字节数（防内存溢出）
+
       # ==================== 自定义参数透传（全局，合并进请求体顶层）====================
       custom-params:
         # max_completion_tokens: 2048     # 例：新模型显式走 OpenAI 推理兼容路径
@@ -1016,7 +1032,7 @@ spring:
       # ==================== 向量嵌入 ====================
       embedding:
         enable: true                      # 需同时配置 model-name 才启用 embed()
-        model-name: text-embedding-3-small  # openai: text-embedding-3-small / qwen: text-embedding-v3 / ollama: bge-m3
+        model-name: text-embedding-3-small  # openai: text-embedding-3-small / qwen: text-embedding-v3 / ollama: bge-m3 / 火山方舟: doubao-embedding-text-240715（多模态向量模型不兼容 OpenAI 协议）
         # base-url: https://嵌入服务地址    # 可选，默认回退全局 base-url
         # api-key: sk-xxx                 # 可选，默认回退全局 api-key
 
@@ -1106,7 +1122,7 @@ spring:
 #     show-details: always
 ```
 
-### 四大厂商最小切换示例
+### 厂商最小切换示例
 
 | 场景 | 需改动的配置 |
 |---|---|
@@ -1114,6 +1130,7 @@ spring:
 | DeepSeek | `provider: deepseek` + `api-key` + `base-url: https://api.deepseek.com` |
 | 通义千问 | `provider: qwen` + `api-key` + `base-url: https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | Ollama 本地 | `provider: ollama` + `model-name: llama3`（api-key / base-url 均可省略） |
+| 火山方舟 | `provider: volcengine` + `api-key: <ARK_API_KEY>`（base-url 默认已配置，可省略） |
 | 自定义厂商 | 注册 `AiProviderAdapter` Bean 后 `provider: <厂商名>`（见十三节） |
 
 切换厂商只改 yml，业务代码零改动。

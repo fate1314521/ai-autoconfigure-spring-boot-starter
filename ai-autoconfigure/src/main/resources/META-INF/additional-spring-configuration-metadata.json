@@ -519,6 +519,30 @@
       "description": "Milvus SDK 连接超时毫秒数（仅 type=milvus 生效；默认 3000ms）。"
     },
     {
+      "name": "spring.ai.custom.max-error-body-size",
+      "type": "java.lang.Long",
+      "defaultValue": 8192,
+      "description": "错误响应体最大读取字节数（int 上限 2GB），限制 HttpClient 读取错误响应体大小，防止异常时读取超大响应体导致内存溢出。"
+    },
+    {
+      "name": "spring.ai.custom.reasoning-model-prefixes",
+      "type": "java.util.List<java.lang.String>",
+      "defaultValue": "[\"o1\", \"o3\", \"o4\", \"gpt-5\"]",
+      "description": "推理模型名称前缀列表（不区分大小写，前缀匹配）；命中时自动使用 max_completion_tokens 替代 max_tokens，并跳过 temperature 参数。"
+    },
+    {
+      "name": "spring.ai.custom.reasoning-model-keywords",
+      "type": "java.util.List<java.lang.String>",
+      "defaultValue": "[\"r1\", \"deepseek-r\"]",
+      "description": "推理模型名称关键词列表（不区分大小写，子串匹配）；用于补充前缀匹配未覆盖的推理模型（如 deepseek-r1）。"
+    },
+    {
+      "name": "spring.ai.custom.reasoning-model-min-timeout",
+      "type": "java.lang.Integer",
+      "defaultValue": 45000,
+      "description": "推理模型最低建议超时毫秒数；当模型被判定为推理模型且配置的 timeout 低于此值时，打印 warn 日志提醒业务方调大超时。"
+    },
+    {
       "name": "spring.ai.custom.rag.retrieval-tool.enable",
       "type": "java.lang.Boolean",
       "defaultValue": true,

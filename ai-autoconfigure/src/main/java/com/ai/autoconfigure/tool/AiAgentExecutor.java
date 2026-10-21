@@ -68,6 +68,12 @@ public class AiAgentExecutor {
     /** Agent 实例名称，用于线程命名，便于多实例场景下区分日志来源。 */
     private final String instanceName;
 
+    /** 默认工具执行线程池最大线程数 */
+    private static final int DEFAULT_TOOL_POOL_MAX_THREADS = 10;
+
+    /** 默认实例名称 */
+    private static final String DEFAULT_INSTANCE_NAME = "default";
+
     /**
      * 批量工具结果收集超时毫秒数。
      * <p>当 {@code toolTimeout &lt;= 0}（单工具无超时）时，此值作为兜底：
@@ -84,29 +90,29 @@ public class AiAgentExecutor {
     private volatile ExecutorService toolExecutor;
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry) {
-        this(aiClient, toolRegistry, new ObjectMapper(), null, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default", 0);
+        this(aiClient, toolRegistry, new ObjectMapper(), null, DEFAULT_MAX_ITERATIONS, 0, null, 0, DEFAULT_TOOL_POOL_MAX_THREADS, DEFAULT_INSTANCE_NAME, 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry, ObjectMapper objectMapper) {
-        this(aiClient, toolRegistry, objectMapper, null, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default", 0);
+        this(aiClient, toolRegistry, objectMapper, null, DEFAULT_MAX_ITERATIONS, 0, null, 0, DEFAULT_TOOL_POOL_MAX_THREADS, DEFAULT_INSTANCE_NAME, 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository) {
-        this(aiClient, toolRegistry, objectMapper, historyRepository, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default", 0);
+        this(aiClient, toolRegistry, objectMapper, historyRepository, DEFAULT_MAX_ITERATIONS, 0, null, 0, DEFAULT_TOOL_POOL_MAX_THREADS, DEFAULT_INSTANCE_NAME, 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository,
                            int defaultMaxIterations) {
-        this(aiClient, toolRegistry, objectMapper, historyRepository, defaultMaxIterations, 0, null, 0, 10, "default", 0);
+        this(aiClient, toolRegistry, objectMapper, historyRepository, defaultMaxIterations, 0, null, 0, DEFAULT_TOOL_POOL_MAX_THREADS, DEFAULT_INSTANCE_NAME, 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository,
                            int defaultMaxIterations, int toolTimeout) {
         this(aiClient, toolRegistry, objectMapper, historyRepository,
-                defaultMaxIterations, toolTimeout, null, 0, 10, "default", 0);
+                defaultMaxIterations, toolTimeout, null, 0, DEFAULT_TOOL_POOL_MAX_THREADS, DEFAULT_INSTANCE_NAME, 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
@@ -122,8 +128,8 @@ public class AiAgentExecutor {
         this.defaultMaxIterations = defaultMaxIterations > 0 ? defaultMaxIterations : DEFAULT_MAX_ITERATIONS;
         this.toolTimeout = toolTimeout > 0 ? toolTimeout : 0;
         this.maxContextTokens = maxContextTokens;
-        this.toolPoolMaxThreads = toolPoolMaxThreads > 0 ? toolPoolMaxThreads : 10;
-        this.instanceName = (instanceName != null && !instanceName.isEmpty()) ? instanceName : "default";
+        this.toolPoolMaxThreads = toolPoolMaxThreads > 0 ? toolPoolMaxThreads : DEFAULT_TOOL_POOL_MAX_THREADS;
+        this.instanceName = (instanceName != null && !instanceName.isEmpty()) ? instanceName : DEFAULT_INSTANCE_NAME;
         this.toolJoinTimeout = toolJoinTimeout > 0 ? toolJoinTimeout : 0;
     }
 

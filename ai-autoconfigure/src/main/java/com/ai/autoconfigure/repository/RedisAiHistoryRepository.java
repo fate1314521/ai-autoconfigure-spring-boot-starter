@@ -39,9 +39,11 @@ public class RedisAiHistoryRepository implements AiHistoryRepository {
     private final String keyPrefix;
     private final Duration ttl;
     private final int maxMessages;
+    private final AiCustomProperties properties;
 
     public RedisAiHistoryRepository(StringRedisTemplate redisTemplate, AiCustomProperties properties) {
         this.redisTemplate = redisTemplate;
+        this.properties = properties;
         HistoryProperties history = properties.getHistory();
         this.keyPrefix = history != null && history.getKeyPrefix() != null && !history.getKeyPrefix().isEmpty()
                 ? history.getKeyPrefix() : DEFAULT_KEY_PREFIX;
@@ -92,6 +94,6 @@ public class RedisAiHistoryRepository implements AiHistoryRepository {
     }
 
     private String buildKey(String sessionId) {
-        return keyPrefix + (sessionId != null ? sessionId : "default");
+        return keyPrefix + (sessionId != null && !sessionId.isEmpty() ? sessionId : properties.getDefaultSessionId());
     }
 }

@@ -199,7 +199,7 @@ public class OpenAiAdapter implements AiProviderAdapter {
     protected void applyModelParams(Map<String, Object> body, ChatRequest request, AiCustomProperties props,
                                     String model, Integer maxTokens, Double temperature) {
         boolean explicitMaxCompletion = hasParam(props, request, "max_completion_tokens");
-        if (isReasoningModel(model) || explicitMaxCompletion) {
+        if (isReasoningModel(model, props) || explicitMaxCompletion) {
             if (maxTokens != null && !explicitMaxCompletion) {
                 body.put("max_completion_tokens", maxTokens);
             }
@@ -216,14 +216,32 @@ public class OpenAiAdapter implements AiProviderAdapter {
 
     /**
      * 推理模型判断（按官方文档，o1 / o3 / o4 / gpt-5 系列不支持 max_tokens 与自定义 temperature）
-     * <p>启发式前缀匹配；未覆盖的新模型可通过 custom-params 显式传 max_completion_tokens 走兼容路径</p>
+     * <p>先进行前缀匹配，再进行关键词子串匹配；业务方可通过
+     * {@code spring.ai.custom.reasoning-model-prefixes} 和
+     * {@code spring.ai.custom.reasoning-model-keywords} 动态扩展列表。</p>
      */
-    protected boolean isReasoningModel(String model) {
+    protected boolean isReasoningModel(String model, AiCustomProperties props) {
         if (model == null) {
             return false;
         }
         String m = model.toLowerCase();
-        return m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("gpt-5");
+        List<String> prefixes = props.getReasoningModelPrefixes();
+        if (prefixes != null) {
+            for (String prefix : prefixes) {
+                if (m.startsWith(prefix)) {
+                    return true;
+                }
+            }
+        }
+        List<String> keywords = props.getReasoningModelKeywords();
+        if (keywords != null) {
+            for (String keyword : keywords) {
+                if (m.contains(keyword)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
