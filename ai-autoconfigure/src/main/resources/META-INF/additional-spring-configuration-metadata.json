@@ -31,8 +31,8 @@
     {
       "name": "spring.ai.custom.timeout",
       "type": "java.lang.Integer",
-      "defaultValue": 30000,
-      "description": "HTTP 连接与响应超时毫秒数."
+      "defaultValue": 60000,
+      "description": "HTTP 连接与响应超时毫秒数；对 OpenAI o1/o3 等推理模型建议 60000ms+；普通对话模型可用 30000ms."
     },
     {
       "name": "spring.ai.custom.max-connect",
@@ -332,6 +332,12 @@
       "type": "java.lang.String",
       "defaultValue": "aiAgentExecutor",
       "description": "Agent 实例名称，用于工具执行线程命名（ai-agent-tool-exec-{instanceName}）；多 Agent 场景下便于区分日志与线程栈来源，留空回退 default。"
+    },
+    {
+      "name": "spring.ai.custom.agent.tool-join-timeout",
+      "type": "java.lang.Integer",
+      "defaultValue": 60000,
+      "description": "Agent 批量工具结果收集超时毫秒数；当单工具 tool-timeout 未设置时作为兜底保护，防止 CompletableFuture::join 无限等待；<=0 表示不限制（原有行为）。"
     },
     {
       "name": "spring.ai.custom.rag.enable",

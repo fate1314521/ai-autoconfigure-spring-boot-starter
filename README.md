@@ -70,7 +70,7 @@ spring:
       api-key: sk-xxxx
       base-url: https://api.openai.com/v1
       model-name: gpt-3.5-turbo
-      timeout: 30000              # HTTP 超时毫秒
+      timeout: 60000              # HTTP 超时毫秒；推理模型建议 60000ms+，普通对话模型可用 30000ms
       max-connect: 10             # 连接池最大连接数
       pool-acquire-timeout: 10000 # 连接池排队获取超时毫秒（池耗尽时快速失败）
       idle-evict-seconds: 30      # 空闲连接驱逐间隔秒数（应短于防火墙空闲超时）
@@ -861,7 +861,7 @@ spring:
 | `api-key` | 无 | API 密钥；openai/deepseek/qwen 必填（启动校验），ollama 可不填 |
 | `base-url` | 无 | 服务地址；ollama 缺省 `http://localhost:11434` |
 | `model-name` | `gpt-3.5-turbo` | 模型名称 |
-| `timeout` | `30000` | HTTP 连接/响应超时（毫秒）；响应超时对流式 SSE 指相邻数据包最大间隔，持续输出不会误断 |
+| `timeout` | `60000` | HTTP 连接/响应超时（毫秒）；响应超时对流式 SSE 指相邻数据包最大间隔，持续输出不会误断；推理模型（o1/o3）建议 60000ms+ |
 | `max-connect` | `10` | 连接池最大连接数（总连接与单路由相同）；并发超过时排队获取连接 |
 | `pool-acquire-timeout` | `10000` | 连接池排队获取超时（毫秒）；超时快速失败而非按 HttpClient5 默认排队 3 分钟假死 |
 | `idle-evict-seconds` | `30` | 空闲连接驱逐间隔（秒）；应短于部署环境防火墙/代理空闲超时，避免复用失效连接 |
@@ -905,6 +905,7 @@ spring:
 | `agent.max-context-tokens` | `0` | Agent 对话上下文最大 Token 数估算上限（>0 时每轮循环前触发裁剪，默认 0 不裁剪，防止多轮迭代上下文无限增长） |
 | `agent.tool-pool-max-threads` | `10` | Agent 工具执行线程池最大线程数（有界 ThreadPoolExecutor，避免无上限创建线程导致资源耗尽） |
 | `agent.instance-name` | `aiAgentExecutor` | Agent 实例名，用于工具线程命名（`ai-agent-tool-exec-{instance-name}`），多 Agent 场景便于区分日志来源 |
+| `agent.tool-join-timeout` | `60000` | 批量工具结果收集超时毫秒（>0 时生效）；当单工具 tool-timeout 未设置时作为兜底保护，防止 CompletableFuture::join 无限等待 |
 | `rag.enable` | `false` | RAG 检索增强开关（依赖全局 `enable=true` 与可用嵌入模型） |
 | `rag.chunk-size` / `chunk-overlap` | `500` / `50` | 切块大小与相邻块重叠字符数（重叠须小于块大小） |
 | `rag.separators` | 段落/换行/中英标点/空格 | 断点优先级列表 |
@@ -937,7 +938,7 @@ spring:
       api-key: sk-xxxx                    # API 密钥（openai/deepseek/qwen 必填，启动校验；ollama 可不填）
       base-url: https://api.openai.com/v1 # 服务地址（ollama 缺省 http://localhost:11434，可不填）
       model-name: gpt-4o                  # 模型名称
-      timeout: 30000                      # HTTP 连接/响应超时（毫秒）
+      timeout: 60000                      # HTTP 连接/响应超时（毫秒）；推理模型建议 60000ms+
       max-connect: 10                     # 连接池最大连接数（总连接与单路由相同）
       pool-acquire-timeout: 10000          # 连接池排队获取超时毫秒（池耗尽时快速失败）
       idle-evict-seconds: 30               # 空闲连接驱逐间隔秒数（应短于防火墙空闲超时）
@@ -1041,6 +1042,7 @@ spring:
       agent:
         max-iterations: 10            # 最大循环次数（防死循环），单次 chat(request, n) 可覆盖
         tool-timeout: 30000           # 单次工具执行超时毫秒（>0 生效，超时返回错误消息）
+        tool-join-timeout: 60000      # 批量工具结果收集超时毫秒（>0 生效，防 join 无限等待）
         max-context-tokens: 0         # Agent 对话上下文最大 Token 估算上限（>0 时每轮裁剪，默认 0 不裁剪）
         tool-pool-max-threads: 10     # 工具执行线程池最大线程数（有界 ThreadPoolExecutor，默认 10）
         instance-name: aiAgentExecutor # 工具线程命名后缀，多 Agent 场景可区分日志来源
@@ -1230,7 +1232,7 @@ starter 内置了数量校验（期望数 != 实际数即抛 `AiResponseExceptio
 | 工具不存在 | 返回错误消息给模型，让模型重试 | `[工具错误] 名为 'xxx' 的工具未注册` |
 | 工具执行异常 | 捕获后回传错误，模型可调整策略 | 统一捕获，返回 `[工具错误] xxx` |
 | 参数 JSON 解析失败 | 默认回传原始字符串 | `[工具错误] 参数 JSON 解析失败: ...` |
-| 执行超时 | 无内置超时（由业务工具自行控制） | **已有** `toolTimeout` 配置（>0 时通过 `Future.get(timeout)` 强制超时） |
+| 执行超时 | 无内置超时（由业务工具自行控制） | **已有** `toolTimeout` 配置（>0 时通过 `Future.get(timeout)` 强制超时）；另有 `toolJoinTimeout` 兜底保护批量结果收集阶段 |
 
 **结论**：本项目错误处理覆盖更全面，显式支持超时控制（LangChain4j 需业务方自行实现）。
 

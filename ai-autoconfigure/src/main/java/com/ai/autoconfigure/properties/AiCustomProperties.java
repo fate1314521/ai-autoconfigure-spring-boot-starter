@@ -32,8 +32,11 @@ public class AiCustomProperties {
     /** 模型名称 */
     private String modelName = "gpt-3.5-turbo";
 
-    /** HTTP 超时毫秒数，默认 30000 */
-    private int timeout = 30000;
+    /** HTTP 超时毫秒数，默认 60000。
+     * 对 OpenAI o1/o3 等推理模型（生成较慢）建议 60000ms+；
+     * 普通对话模型（gpt-3.5/gpt-4）可使用 30000ms。</p>
+     */
+    private int timeout = 60000;
 
     /** 连接池最大连接数，默认 10 */
     private int maxConnect = 10;

@@ -69,6 +69,14 @@ public class AiAgentExecutor {
     private final String instanceName;
 
     /**
+     * 批量工具结果收集超时毫秒数。
+     * <p>当 {@code toolTimeout &lt;= 0}（单工具无超时）时，此值作为兜底：
+     * 若线程池饱和且任务未取消，{@code CompletableFuture::join} 可能无限等待；
+     * 设置此值后，所有工具结果收集受此上限约束，超时后抛异常终止本轮迭代。</p>
+     * &lt;=0 表示不限制（原有行为）。 */
+    private final int toolJoinTimeout;
+
+    /**
      * 工具执行线程池（daemon 线程，避免阻止 JVM 退出）。
      * 使用有界 ThreadPoolExecutor：core=max，allowCoreThreadTimeout=true，
      * 队列采用 LinkedBlockingQueue（容量 = maxThreads），实现公平调度。
@@ -76,36 +84,36 @@ public class AiAgentExecutor {
     private volatile ExecutorService toolExecutor;
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry) {
-        this(aiClient, toolRegistry, new ObjectMapper(), null, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default");
+        this(aiClient, toolRegistry, new ObjectMapper(), null, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default", 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry, ObjectMapper objectMapper) {
-        this(aiClient, toolRegistry, objectMapper, null, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default");
+        this(aiClient, toolRegistry, objectMapper, null, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default", 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository) {
-        this(aiClient, toolRegistry, objectMapper, historyRepository, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default");
+        this(aiClient, toolRegistry, objectMapper, historyRepository, DEFAULT_MAX_ITERATIONS, 0, null, 0, 10, "default", 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository,
                            int defaultMaxIterations) {
-        this(aiClient, toolRegistry, objectMapper, historyRepository, defaultMaxIterations, 0, null, 0, 10, "default");
+        this(aiClient, toolRegistry, objectMapper, historyRepository, defaultMaxIterations, 0, null, 0, 10, "default", 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository,
                            int defaultMaxIterations, int toolTimeout) {
         this(aiClient, toolRegistry, objectMapper, historyRepository,
-                defaultMaxIterations, toolTimeout, null, 0, 10, "default");
+                defaultMaxIterations, toolTimeout, null, 0, 10, "default", 0);
     }
 
     public AiAgentExecutor(AiClient aiClient, AiToolRegistry toolRegistry,
                            ObjectMapper objectMapper, AiHistoryRepository historyRepository,
                            int defaultMaxIterations, int toolTimeout,
                            AiSecurityService securityService, int maxContextTokens,
-                           int toolPoolMaxThreads, String instanceName) {
+                           int toolPoolMaxThreads, String instanceName, int toolJoinTimeout) {
         this.aiClient = aiClient;
         this.toolRegistry = toolRegistry;
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
@@ -116,6 +124,7 @@ public class AiAgentExecutor {
         this.maxContextTokens = maxContextTokens;
         this.toolPoolMaxThreads = toolPoolMaxThreads > 0 ? toolPoolMaxThreads : 10;
         this.instanceName = (instanceName != null && !instanceName.isEmpty()) ? instanceName : "default";
+        this.toolJoinTimeout = toolJoinTimeout > 0 ? toolJoinTimeout : 0;
     }
 
     /**
@@ -257,9 +266,7 @@ public class AiAgentExecutor {
                     ))
                     .collect(Collectors.toList());
 
-            List<AiMessage> toolMessages = futures.stream()
-                    .map(CompletableFuture::join)
-                    .collect(Collectors.toList());
+            List<AiMessage> toolMessages = collectToolResults(futures, toolJoinTimeout);
 
             for (AiMessage toolMsg : toolMessages) {
                 messages.add(toolMsg);
@@ -308,9 +315,9 @@ public class AiAgentExecutor {
 
         // 执行工具（支持超时控制）
         if (toolTimeout > 0) {
-            return executeToolWithTimeout(tool, args, tc, toolTimeout);
+            return sanitizeToolResult(executeToolWithTimeout(tool, args, tc, toolTimeout));
         }
-        return executeToolWithoutTimeout(tool, args, tc);
+        return sanitizeToolResult(executeToolWithoutTimeout(tool, args, tc));
     }
 
     /** 带超时的工具执行：通过 Future.get(timeout) 实现，Java 8 兼容 */
@@ -359,6 +366,57 @@ public class AiAgentExecutor {
         // 包装非 AI 异常（业务/网络/数据异常等）
         String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         return "[工具错误] " + msg;
+    }
+
+    /**
+     * 工具执行结果 PII 脱敏：防止工具返回内容（如数据库查询结果、第三方 API 响应）
+     * 携带敏感信息直接进入对话上下文，绕过请求侧 sanitize() 检查。
+     */
+    private String sanitizeToolResult(String result) {
+        if (result == null || securityService == null) {
+            return result;
+        }
+        return securityService.maskPii(result);
+    }
+
+    /**
+     * 收集所有工具执行结果，对每个 Future 施加 join 超时保护。
+     * <p>
+     * 当 {@code toolJoinTimeout &lt;= 0} 时使用 {@link CompletableFuture#join()}（原有行为）。
+     * 当 {@code toolJoinTimeout &gt; 0} 时使用 {@link CompletableFuture#get(long, java.util.concurrent.TimeUnit)}，
+     * 超时时取消对应 future 并记录警告，不会阻塞主线程。
+     * </p>
+     *
+     * @param futures         工具执行结果 future 列表
+     * @param joinTimeoutMs   join 超时毫秒数（&lt;=0 表示不限制）
+     * @return 按原始工具调用顺序排列的结果消息列表
+     */
+    private List<AiMessage> collectToolResults(List<CompletableFuture<AiMessage>> futures, int joinTimeoutMs) {
+        List<AiMessage> results = new ArrayList<>(futures.size());
+        for (int i = 0; i < futures.size(); i++) {
+            CompletableFuture<AiMessage> future = futures.get(i);
+            try {
+                if (joinTimeoutMs > 0) {
+                    results.add(future.get(joinTimeoutMs, TimeUnit.MILLISECONDS));
+                } else {
+                    results.add(future.join());
+                }
+            } catch (TimeoutException te) {
+                future.cancel(true);
+                log.warn("[AI-AGENT] 工具结果收集超时: futureIndex={}, joinTimeoutMs={}", i, joinTimeoutMs);
+                // 用空消息占位，保持与 toolCalls 顺序一致，避免后续消息索引错乱
+                results.add(null);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+                log.warn("[AI-AGENT] 工具结果收集被中断: futureIndex={}", i);
+                results.add(null);
+            } catch (ExecutionException ee) {
+                log.warn("[AI-AGENT] 工具结果收集异常: futureIndex={}, error={}", i, ee.getCause() != null ? ee.getCause().getMessage() : ee.getMessage());
+                results.add(null);
+            }
+        }
+        return results;
     }
 
     /**

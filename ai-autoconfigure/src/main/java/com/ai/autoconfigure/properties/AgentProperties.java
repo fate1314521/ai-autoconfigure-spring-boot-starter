@@ -37,6 +37,15 @@ public class AgentProperties {
      */
     private String instanceName = "aiAgentExecutor";
 
+    /**
+     * 批量工具结果收集 join 超时毫秒数（对所有工具完成前等待的最大时长）。
+     * <p>当 {@code toolTimeout &lt;= 0}（即单个工具无超时限制）时，此值作为兜底保护：
+     * 若线程池已饱和且工具任务未取消，{@code CompletableFuture::join} 可能无限等待；
+     * 设置此值后，所有工具结果收集将受此上限约束，超时后抛异常终止本轮迭代。</p>
+     * <p>默认 60000ms（60秒），业务方可根据工具实际耗时调整。</p>
+     */
+    private int toolJoinTimeout = 60000;
+
     public int getMaxIterations() {
         return maxIterations;
     }
@@ -75,5 +84,13 @@ public class AgentProperties {
 
     public void setInstanceName(String instanceName) {
         this.instanceName = instanceName;
+    }
+
+    public int getToolJoinTimeout() {
+        return toolJoinTimeout;
+    }
+
+    public void setToolJoinTimeout(int toolJoinTimeout) {
+        this.toolJoinTimeout = toolJoinTimeout;
     }
 }

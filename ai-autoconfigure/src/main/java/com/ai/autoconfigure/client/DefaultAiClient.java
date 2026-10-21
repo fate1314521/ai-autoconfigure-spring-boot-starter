@@ -80,6 +80,13 @@ public class DefaultAiClient implements AiClient, InitializingBean {
     /** 嵌入能力未启用时的错误码 */
     private static final String EMBEDDING_DISABLED = "AI_EMBEDDING_DISABLED";
 
+    /**
+     * 错误响应体最大读取字节数（8KB）。
+     * 使用 EntityUtils.toString(entity, charset, maxLen) 限制读取量，
+     * 防止模型返回超长错误信息时导致内存溢出。
+     */
+    private static final long MAX_ERROR_BODY_SIZE = 8192L;
+
     /** Resilience4j 熔断器类名（optional 依赖存在性探测） */
     private static final String CIRCUIT_BREAKER_CLASS = "io.github.resilience4j.circuitbreaker.CircuitBreaker";
 
@@ -179,8 +186,9 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                     int code = httpResponse.getCode();
                     if (code >= 400) {
                         // 错误响应读取完整响应体用于异常信息，不进入流式解析
+                        // 限制最大读取量防止超长错误体导致内存溢出
                         String errorBody = httpResponse.getEntity() != null
-                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8) : "";
+                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8, (int) MAX_ERROR_BODY_SIZE) : "";
                         checkStatus(code, errorBody);
                     }
                     if (httpResponse.getEntity() == null) {
@@ -250,8 +258,9 @@ public class DefaultAiClient implements AiClient, InitializingBean {
                 try (CloseableHttpResponse httpResponse = httpClient.execute(buildHttpPost(request))) {
                     int code = httpResponse.getCode();
                     if (code >= 400) {
+                        // 错误响应限制读取量，防止超长错误体导致内存溢出
                         String errorBody = httpResponse.getEntity() != null
-                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8) : "";
+                                ? EntityUtils.toString(httpResponse.getEntity(), StandardCharsets.UTF_8, (int) MAX_ERROR_BODY_SIZE) : "";
                         checkStatus(code, errorBody);
                     }
                     if (httpResponse.getEntity() == null) {
@@ -800,6 +809,12 @@ public class DefaultAiClient implements AiClient, InitializingBean {
             }
         }
         validateRange("timeout", properties.getTimeout(), 1);
+        // 推理模型（o1/o3 系列等）生成较慢，若 timeout 偏低则发出启动警告
+        if (properties.getTimeout() < 45000 && isReasoningModel(properties.getModelName())) {
+            log.warn("[AI] 当前模型 {} 为推理模型，但 spring.ai.custom.timeout={}ms 偏低，"
+                    + "可能导致生成未完成即超时。建议将 timeout 调整至 60000ms 以上。",
+                    properties.getModelName(), properties.getTimeout());
+        }
         validateRange("max-connect", properties.getMaxConnect(), 1);
         validateRange("max-tokens", properties.getMaxTokens(), 1);
         // history.max-context-tokens >= 0（0 表示不限制）
@@ -842,5 +857,18 @@ public class DefaultAiClient implements AiClient, InitializingBean {
         if (value < min) {
             throw new IllegalStateException("[spring.ai.custom] 配置校验失败: " + name + " 必须 >= " + min + "，当前: " + value);
         }
+    }
+
+    /**
+     * 检测模型名称是否为推理模型（o1/o3 系列等），用于启动时超时预警。
+     * <p>匹配规则：模型名中包含 o1、o3、deepseek-r1 等特征词（不区分大小写）。</p>
+     */
+    private boolean isReasoningModel(String modelName) {
+        if (modelName == null || modelName.isEmpty()) {
+            return false;
+        }
+        String lower = modelName.toLowerCase();
+        return lower.contains("o1") || lower.contains("o3")
+                || lower.contains("r1") || lower.contains("deepseek-r");
     }
 }

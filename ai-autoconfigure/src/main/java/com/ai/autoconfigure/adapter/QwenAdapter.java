@@ -1,5 +1,6 @@
 package com.ai.autoconfigure.adapter;
 
+import com.ai.autoconfigure.exception.AiException;
 import com.ai.autoconfigure.model.ChatRequest;
 import com.ai.autoconfigure.properties.AiCustomProperties;
 import org.slf4j.Logger;
@@ -21,7 +22,7 @@ import java.util.Map;
  *     <li>思考强度: {@code reasoning_effort}（DashScope 支持）；</li>
  *     <li>注意: enable_thinking=true 需配合流式输出（stream=true），非流式请求思考内容无法增量返回；
  *         官方对思考模型非流式调用直接报错（parameter.enable_thinking only support stream call），
- *         本适配器检测到该组合时打印告警日志。</li>
+ *         本适配器检测到该组合时强制抛出异常，阻止无效请求。</li>
  * </ul>
  * </p>
  *
@@ -67,11 +68,12 @@ public class QwenAdapter extends OpenAiAdapter {
                 body.put("reasoning_effort", props.getThinking().getLevel());
             }
         }
-        // 官方约束: 思考模型非流式调用直接报 400（parameter.enable_thinking only support stream call）
-        // 以最终请求体实际生效的 enable_thinking 为准判断（业务方可能已通过自定义参数覆盖开关）
+        // 官方约束: enable_thinking=true 仅支持流式调用（stream=true），非流式直接报 400
+        // 业务方可能已通过自定义参数覆盖开关，以最终请求体实际生效的 enable_thinking 为准判断
         if (Boolean.TRUE.equals(body.get("enable_thinking")) && Boolean.FALSE.equals(body.get("stream"))) {
-            log.warn("[AI] qwen enable_thinking=true 需配合流式输出（stream=true），"
-                    + "当前为非流式调用，DashScope 将拒绝该请求，请改用 streamChat 或开启 spring.ai.custom.stream.enable");
+            throw new AiException("AI_STREAM_REQUIRED_FOR_THINKING",
+                "Qwen 混合思考模型要求开启流式调用（stream=true）。"
+                + "请设置 spring.ai.custom.stream.enable=true 或在 ChatRequest 中显式指定 stream=true");
         }
     }
 }

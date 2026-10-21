@@ -172,6 +172,7 @@ class AiFeatureTest {
                         // 请求级 extraParams 与 thinking 覆盖
                         com.ai.autoconfigure.model.ChatRequest request =
                                 new com.ai.autoconfigure.model.ChatRequest("hi");
+                        request.setStream(true); // Qwen thinking 模式要求流式调用
                         request.setExtraParams(Collections.singletonMap("top_p", 0.9));
                         aiClient.chat(request);
 

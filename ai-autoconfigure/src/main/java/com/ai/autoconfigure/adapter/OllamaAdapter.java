@@ -174,13 +174,35 @@ public class OllamaAdapter implements AiProviderAdapter {
 
     @Override
     public void parseStreamLine(String line, Consumer<String> tokenConsumer) {
-        if (line == null || line.isEmpty()) {
+        parseStreamLine(line, tokenConsumer, ignored -> {});
+    }
+
+    /**
+     * 解析 SSE 流式响应的一行数据（Ollama 增强版，正确分离 content 与 thinking）。
+     * <p>
+     * Ollama /api/chat 流式协议中，每条 chunk 可同时携带 {@code message.content}（正式回答）
+     * 和 {@code message.thinking}（思考过程增量）。本方法将两者分别路由至对应消费者：
+     * <ul>
+     *     <li>{@code tokenConsumer}：接收正式回答增量（content），用于输出给业务方；</li>
+     *     <li>{@code reasoningContentConsumer}：接收思考增量（thinking），
+     *         供 {@code DefaultAiClient} 累积到 {@code fullReasoning}。</li>
+     * </ul>
+     * </p>
+     * <p>
+     * 注意：Ollama 在非思考模型（think=false）的流式响应中不携带 thinking 字段，
+     * 此时 reasoningContentConsumer 不会被调用，全量内容均经 tokenConsumer 输出。
+     * </p>
+     */
+    @Override
+    public void parseStreamLine(String line, Consumer<String> tokenConsumer,
+                                Consumer<String> reasoningContentConsumer) {
+        if (line == null || line.isEmpty() || tokenConsumer == null) {
             return;
         }
         try {
             JsonNode node = objectMapper.readTree(line);
             JsonNode message = node.path("message");
-            // 解析文本内容增量（官方 /api/chat 流式响应 message.content 字段）
+            // 解析文本内容增量（正式回答）
             if (message.has("content")) {
                 String content = message.path("content").asText("");
                 if (!content.isEmpty()) {
@@ -188,10 +210,12 @@ public class OllamaAdapter implements AiProviderAdapter {
                 }
             }
             // 解析思考过程增量（官方 /api/chat 流式响应 message.thinking 字段，think=true 时存在）
+            // 注意：thinking 必须通过 reasoningContentConsumer 路由，不能混入 tokenConsumer，
+            // 否则流式输出会将思考内容也展示给用户。
             if (message.has("thinking")) {
                 String thinking = message.path("thinking").asText("");
-                if (!thinking.isEmpty()) {
-                    tokenConsumer.accept("[THINKING] " + thinking);
+                if (!thinking.isEmpty() && reasoningContentConsumer != null) {
+                    reasoningContentConsumer.accept(thinking);
                 }
             }
             // 解析工具调用增量（官方 /api/chat 流式响应 message.tool_calls 数组）

@@ -371,11 +371,14 @@ public class AiAutoConfiguration {
         String instanceName = properties.getAgent() != null
                 ? properties.getAgent().getInstanceName()
                 : "aiAgentExecutor";
+        int toolJoinTimeout = properties.getAgent() != null
+                ? properties.getAgent().getToolJoinTimeout()
+                : 0;
         return new AiAgentExecutor(aiClient, aiToolRegistry,
                 objectMapper.getIfAvailable(ObjectMapper::new),
                 historyRepository, maxIterations, toolTimeout,
                 aiSecurityService, maxContextTokens, toolPoolMaxThreads,
-                instanceName);
+                instanceName, toolJoinTimeout);
     }
 
     /**

@@ -327,8 +327,10 @@ class AdapterParamTest {
         AiCustomProperties props = baseProps("qwen3-max");
         props.getThinking().setEnable(true);
 
-        Map<String, Object> body = adapter.buildRequestBody(new ChatRequest("hi"), props);
-        adapter.applyThinking(body, new ChatRequest("hi"), props);
+        ChatRequest request = new ChatRequest("hi");
+        request.setStream(true); // Qwen thinking 模式要求流式调用
+        Map<String, Object> body = adapter.buildRequestBody(request, props);
+        adapter.applyThinking(body, request, props);
 
         JsonNode node = mapper.readTree(mapper.writeValueAsString(body));
         assertThat(node.path("enable_thinking").asBoolean()).isTrue();
