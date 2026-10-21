@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -158,6 +159,13 @@ public class MilvusVectorStore implements AiVectorStore {
             searchReqClass.getMethod("setData", List.class).invoke(searchReq,
                     java.util.Collections.singletonList(floatArrayToList(queryEmbedding)));
             searchReqClass.getMethod("setTopK", int.class).invoke(searchReq, topK);
+            // 显式声明需要返回的字段，否则默认只返回主键，导致 content/metadata 为空
+            try {
+                searchReqClass.getMethod("setOutputFields", List.class)
+                        .invoke(searchReq, java.util.Arrays.asList("content", "metadata"));
+            } catch (NoSuchMethodException ignored) {
+                // 旧版本 SDK 无此方法，保持默认行为
+            }
 
             // Filter 表达式（对字符串值进行转义防止表达式注入）
             if (filter != null && !filter.isEmpty()) {
@@ -202,7 +210,13 @@ public class MilvusVectorStore implements AiVectorStore {
                                     metadata = new HashMap<>((Map<String, Object>) metaObj);
                                 }
                             }
-                            documents.add(new VectorDocument(id, content, null, metadata));
+                            VectorDocument document = new VectorDocument(id, content, null, metadata);
+                            // 回填相似度得分：RAG 的 min-score 过滤与 MMR 重排依赖此字段
+                            Double score = readScore(hit);
+                            if (score != null) {
+                                document.setSimilarityScore(score);
+                            }
+                            documents.add(document);
                         } catch (Exception e) {
                             log.warn("[AI-VECTOR-MILVUS] 解析 search result 失败: {}", e.getMessage());
                         }
@@ -213,6 +227,34 @@ public class MilvusVectorStore implements AiVectorStore {
         } catch (Exception e) {
             log.error("[AI-VECTOR-MILVUS] search 失败: error={}", e.getMessage());
             throw new RuntimeException("MilvusVectorStore search 失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 读取搜索命中结果的相似度得分（反射兼容不同 SDK 版本）：
+     * 优先 {@code getScore()}，其次 {@code getDistance()}。
+     * <p>L2 模式下 SDK 返回的是距离（越小越相似），换算为 {@code 1/(1+d)} 保证「越大越相似」；
+     * cosine / IP 模式 SDK 已返回相似度，直接使用。</p>
+     */
+    private Double readScore(Object hit) {
+        try {
+            Object value;
+            try {
+                value = hit.getClass().getMethod("getScore").invoke(hit);
+            } catch (NoSuchMethodException e) {
+                value = hit.getClass().getMethod("getDistance").invoke(hit);
+            }
+            if (value == null) {
+                return null;
+            }
+            double raw = ((Number) value).doubleValue();
+            if ("l2".equalsIgnoreCase(properties.getSimilarity())) {
+                return 1.0D / (1.0D + Math.max(0.0D, raw));
+            }
+            return raw;
+        } catch (Exception e) {
+            log.debug("[AI-VECTOR-MILVUS] 未获取到命中得分: {}", e.getMessage());
+            return null;
         }
     }
 
@@ -242,6 +284,58 @@ public class MilvusVectorStore implements AiVectorStore {
             return ids.size();
         } catch (Exception e) {
             log.error("[AI-VECTOR-MILVUS] deleteByIds 失败: count={}, error={}", ids.size(), e.getMessage());
+            return 0;
+        }
+    }
+
+    @Override
+    public int deleteByDocIdPrefix(String docIdPrefix) {
+        if (!StringUtils.hasText(docIdPrefix)) {
+            return 0;
+        }
+        try {
+            // Milvus 不支持 LIKE，先查询所有匹配前缀的 ID，再批量删除
+            String collection = properties.getMilvusCollection();
+            Class<?> clientClass = milvusClient.getClass();
+            // 查询全部（不设 filter）获取 id 字段
+            Class<?> queryReqClass = Class.forName("io.milvus.v2.service.collection.request.QueryReq");
+            Object queryReq = queryReqClass.getDeclaredConstructor().newInstance();
+            queryReqClass.getMethod("setCollectionName", String.class).invoke(queryReq, collection);
+            queryReqClass.getMethod("setFilter", String.class).invoke(queryReq, "");
+            queryReqClass.getMethod("setOutputFields", List.class).invoke(queryReq, java.util.Arrays.asList("id"));
+            queryReqClass.getMethod("setLimit", int.class).invoke(queryReq, 10000);
+
+            Class<?> queryRespClass = (Class<?>) clientClass.getMethod("query", queryReqClass).getReturnType();
+            Object queryResp = clientClass.getMethod("query", queryReqClass).invoke(milvusClient, queryReq);
+
+            // 从响应中提取 id 列表（Milvus v2 QueryResp 通过 getEntities() 返回 List<Map>）
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> entities = (List<Map<String, Object>>)
+                    queryRespClass.getMethod("getEntities").invoke(queryResp);
+            List<String> matchingIds = new ArrayList<>();
+            if (entities != null) {
+                for (Map<String, Object> entity : entities) {
+                    Object idVal = entity.get("id");
+                    if (idVal != null && idVal.toString().startsWith(docIdPrefix)) {
+                        matchingIds.add(idVal.toString());
+                    }
+                }
+            }
+            if (matchingIds.isEmpty()) {
+                return 0;
+            }
+            // 批量删除
+            StringBuilder expr = new StringBuilder();
+            expr.append("id in [");
+            for (int i = 0; i < matchingIds.size(); i++) {
+                if (i > 0) expr.append(", ");
+                expr.append("\"").append(escapeMilvusFilterValue(matchingIds.get(i))).append("\"");
+            }
+            expr.append("]");
+            doDelete(expr.toString());
+            return matchingIds.size();
+        } catch (Exception e) {
+            log.error("[AI-VECTOR-MILVUS] deleteByDocIdPrefix 失败: prefix={}, error={}", docIdPrefix, e.getMessage());
             return 0;
         }
     }
@@ -328,9 +422,26 @@ public class MilvusVectorStore implements AiVectorStore {
             createReqClass.getMethod("setVectorFieldName", String.class)
                     .invoke(createReq, "embedding");
         } catch (NoSuchMethodException ignored) {}
+        // 可选：距离度量类型（与 vector-store.similarity 配置保持一致）
+        try {
+            createReqClass.getMethod("setMetricType", String.class)
+                    .invoke(createReq, milvusMetricType());
+        } catch (NoSuchMethodException ignored) {}
 
         clientClass.getMethod("createCollection", createReqClass).invoke(milvusClient, createReq);
         log.info("[AI-VECTOR-MILVUS] 已创建 collection: {}, dimension={}", collection, dimension);
+    }
+
+    /** 将 similarity 配置映射为 Milvus metricType：cosine → COSINE，l2 → L2，dot → IP */
+    private String milvusMetricType() {
+        String similarity = properties.getSimilarity();
+        if ("l2".equalsIgnoreCase(similarity)) {
+            return "L2";
+        }
+        if ("dot".equalsIgnoreCase(similarity)) {
+            return "IP";
+        }
+        return "COSINE";
     }
 
     private List<Float> floatArrayToList(float[] vector) {

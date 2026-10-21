@@ -104,6 +104,9 @@ public class AiCustomProperties {
     /** 向量存储配置（redis / pgvector / milvus 等外部存储统一抽象） */
     private VectorStoreProperties vectorStore = new VectorStoreProperties();
 
+    /** RAG 检索增强配置（切分 / 向量化 / 检索 / 重排统一封装） */
+    private RagProperties rag = new RagProperties();
+
     /** 多实例配置：实例名 -> 实例属性，未配置的字段继承全局 */
     private Map<String, AiInstanceProperties> instances = new LinkedHashMap<>();
 
@@ -347,5 +350,13 @@ public class AiCustomProperties {
 
     public void setVectorStore(VectorStoreProperties vectorStore) {
         this.vectorStore = vectorStore;
+    }
+
+    public RagProperties getRag() {
+        return rag;
+    }
+
+    public void setRag(RagProperties rag) {
+        this.rag = rag;
     }
 }

@@ -2,10 +2,10 @@ package com.ai.autoconfigure.vector;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.springframework.util.StringUtils;
 
 /**
  * 内存向量存储默认实现
@@ -67,12 +67,10 @@ public class InMemoryVectorStore implements AiVectorStore {
         if (id == null) {
             return false;
         }
-        Iterator<VectorDocument> it = documents.iterator();
-        while (it.hasNext()) {
-            VectorDocument doc = it.next();
+        // CopyOnWriteArrayList 的迭代器不支持 remove()，必须使用集合自身的 remove(Object)
+        for (VectorDocument doc : documents) {
             if (id.equals(doc.getId())) {
-                it.remove();
-                return true;
+                return documents.remove(doc);
             }
         }
         return false;
@@ -87,6 +85,23 @@ public class InMemoryVectorStore implements AiVectorStore {
         for (String id : ids) {
             if (deleteById(id)) {
                 count++;
+            }
+        }
+        return count;
+    }
+
+    @Override
+    public int deleteByDocIdPrefix(String docIdPrefix) {
+        if (!StringUtils.hasText(docIdPrefix)) {
+            return 0;
+        }
+        int count = 0;
+        // CopyOnWriteArrayList 不支持迭代器 remove()，使用集合自身的 remove(Object)
+        for (VectorDocument doc : documents) {
+            if (doc.getId() != null && doc.getId().startsWith(docIdPrefix)) {
+                if (documents.remove(doc)) {
+                    count++;
+                }
             }
         }
         return count;

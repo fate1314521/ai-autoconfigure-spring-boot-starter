@@ -368,11 +368,14 @@ public class AiAutoConfiguration {
         int toolPoolMaxThreads = properties.getAgent() != null
                 ? properties.getAgent().getToolPoolMaxThreads()
                 : 10;
+        String instanceName = properties.getAgent() != null
+                ? properties.getAgent().getInstanceName()
+                : "aiAgentExecutor";
         return new AiAgentExecutor(aiClient, aiToolRegistry,
                 objectMapper.getIfAvailable(ObjectMapper::new),
                 historyRepository, maxIterations, toolTimeout,
                 aiSecurityService, maxContextTokens, toolPoolMaxThreads,
-                "aiAgentExecutor");
+                instanceName);
     }
 
     /**

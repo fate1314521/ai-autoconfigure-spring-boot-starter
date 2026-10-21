@@ -27,6 +27,9 @@ public class VectorDocument {
     /** 相似度得分（余弦相似度，检索时回填，范围约 [-1, 1]） */
     private double similarityScore;
 
+    /** 重排得分（外部重排服务返回的相关性分数；未启用重排或重排降级时为 null） */
+    private Double rerankScore;
+
     public VectorDocument() {
     }
 
@@ -81,6 +84,14 @@ public class VectorDocument {
 
     public void setSimilarityScore(double similarityScore) {
         this.similarityScore = similarityScore;
+    }
+
+    public Double getRerankScore() {
+        return rerankScore;
+    }
+
+    public void setRerankScore(Double rerankScore) {
+        this.rerankScore = rerankScore;
     }
 
     @Override

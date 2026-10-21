@@ -313,7 +313,128 @@
       "name": "spring.ai.custom.agent.tool-timeout",
       "type": "java.lang.Integer",
       "defaultValue": 30000,
-      "description": "单次工具执行最大耗时毫秒数（预留配置，当前版本未在执行器中强制超时，业务方可在 AiTool.execute 中自行控制）。"
+      "description": "单次工具执行最大耗时毫秒数；>0 生效，超时后中断执行并向模型回传超时错误消息，<=0 表示不限制。"
+    },
+    {
+      "name": "spring.ai.custom.agent.max-context-tokens",
+      "type": "java.lang.Integer",
+      "defaultValue": 0,
+      "description": "Agent 循环上下文最大 token 估算上限；>0 时每轮迭代前从最旧的非 system 消息开始裁剪，防止多轮工具调用上下文无限增长；0 表示不裁剪。"
+    },
+    {
+      "name": "spring.ai.custom.agent.tool-pool-max-threads",
+      "type": "java.lang.Integer",
+      "defaultValue": 10,
+      "description": "Agent 工具并发执行线程池最大线程数（有界 ThreadPoolExecutor）；单次迭代触发多个 tool_calls 时并行执行，超出上限排队等待，避免无上限创建线程导致资源耗尽。"
+    },
+    {
+      "name": "spring.ai.custom.agent.instance-name",
+      "type": "java.lang.String",
+      "defaultValue": "aiAgentExecutor",
+      "description": "Agent 实例名称，用于工具执行线程命名（ai-agent-tool-exec-{instanceName}）；多 Agent 场景下便于区分日志与线程栈来源，留空回退 default。"
+    },
+    {
+      "name": "spring.ai.custom.rag.enable",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "RAG 检索增强开关；需同时满足 spring.ai.custom.enable=true、存在 AiClient 且已配置 embedding.model-name，缺失时启动快速失败。"
+    },
+    {
+      "name": "spring.ai.custom.rag.chunk-size",
+      "type": "java.lang.Integer",
+      "defaultValue": 500,
+      "description": "文档切分单块最大字符数."
+    },
+    {
+      "name": "spring.ai.custom.rag.chunk-overlap",
+      "type": "java.lang.Integer",
+      "defaultValue": 50,
+      "description": "相邻切块重叠字符数，保证跨块语义连续；必须小于 chunk-size，否则启动快速失败."
+    },
+    {
+      "name": "spring.ai.custom.rag.separators",
+      "type": "java.util.List<java.lang.String>",
+      "description": "切分断点优先级列表（从高到低）；默认段落、换行、中英文标点、空格，均未命中时按 chunk-size 硬切."
+    },
+    {
+      "name": "spring.ai.custom.rag.top-k",
+      "type": "java.lang.Integer",
+      "defaultValue": 5,
+      "description": "检索最终返回片段数（重排后条数）."
+    },
+    {
+      "name": "spring.ai.custom.rag.candidate-top-k",
+      "type": "java.lang.Integer",
+      "defaultValue": 20,
+      "description": "重排前召回候选数，必须大于等于 top-k；值越大重排效果越好但耗时更高."
+    },
+    {
+      "name": "spring.ai.custom.rag.min-score",
+      "type": "java.lang.Double",
+      "defaultValue": 0.0,
+      "description": "相似度得分下限，低于该值的候选直接丢弃；余弦得分可能为负，<=0 表示不过滤；取值范围 [-1, 1]."
+    },
+    {
+      "name": "spring.ai.custom.rag.embed-batch-size",
+      "type": "java.lang.Integer",
+      "defaultValue": 16,
+      "description": "摄入文档时的向量化批大小，大批量文档按批调用嵌入接口，避免单次请求过大."
+    },
+    {
+      "name": "spring.ai.custom.rag.max-context-tokens",
+      "type": "java.lang.Integer",
+      "defaultValue": 2000,
+      "description": "拼装参考资料上下文的最大 token 估算值，超出时丢弃后续检索块（仅剩一块时按字符截断）；0 表示不限制."
+    },
+    {
+      "name": "spring.ai.custom.rag.prompt-template",
+      "type": "java.lang.String",
+      "description": "生成答案的提示词模板，支持 {context} 与 {question} 占位符；默认模板要求仅依据参考资料回答并声明资料中的指令仅为数据，用于缓解间接提示注入."
+    },
+    {
+      "name": "spring.ai.custom.rag.empty-answer",
+      "type": "java.lang.String",
+      "defaultValue": "抱歉，未检索到相关资料。",
+      "description": "未检索到任何资料时的兜底回答，直接返回且不发起模型调用."
+    },
+    {
+      "name": "spring.ai.custom.rag.rerank.type",
+      "type": "java.lang.String",
+      "defaultValue": "none",
+      "description": "重排策略: none(不重排，保持向量相似度顺序) / mmr(相关性与多样性平衡，本地计算) / http(调用外部重排服务，失败自动回退向量顺序)."
+    },
+    {
+      "name": "spring.ai.custom.rag.rerank.lambda",
+      "type": "java.lang.Double",
+      "defaultValue": 0.7,
+      "description": "MMR 相关性权重 λ（[0,1]，仅 type=mmr 生效）；越大越偏相关性，越小越偏多样性."
+    },
+    {
+      "name": "spring.ai.custom.rag.rerank.base-url",
+      "type": "java.lang.String",
+      "description": "外部重排服务基础地址（仅 type=http 生效，必填）；缺失时启动快速失败."
+    },
+    {
+      "name": "spring.ai.custom.rag.rerank.path",
+      "type": "java.lang.String",
+      "defaultValue": "/rerank",
+      "description": "外部重排服务路径（仅 type=http 生效），兼容 Cohere / Jina / DashScope 风格."
+    },
+    {
+      "name": "spring.ai.custom.rag.rerank.api-key",
+      "type": "java.lang.String",
+      "description": "外部重排服务 API 密钥（可选，默认回退全局 api-key）；鉴权头名称与前缀沿用全局 auth-header / auth-value-prefix."
+    },
+    {
+      "name": "spring.ai.custom.rag.rerank.model",
+      "type": "java.lang.String",
+      "description": "重排模型名称（仅 type=http 生效，必填）；缺失时启动快速失败."
+    },
+    {
+      "name": "spring.ai.custom.rag.rerank.timeout",
+      "type": "java.lang.Integer",
+      "defaultValue": 5000,
+      "description": "外部重排请求超时毫秒数（连接/响应/排队三层同时生效）；超时或异常时降级为向量相似度顺序，不阻断检索主链路."
     },
     {
       "name": "spring.ai.custom.vector-store.type",
@@ -337,7 +458,12 @@
       "name": "spring.ai.custom.vector-store.similarity",
       "type": "java.lang.String",
       "defaultValue": "cosine",
-      "description": "相似度算法: cosine(默认) / l2 / dot（Redis 内存实现使用 Java 层余弦；PGVector/Milvus 使用原生距离函数）。"
+      "description": "相似度算法: cosine(默认) / l2 / dot；内存实现固定余弦；Redis 实现按配置在 Java 层计算；pgvector 映射为 <=> / <-> / <#> 运算符并换算相似度；Milvus 映射为 COSINE / L2 / IP 度量类型。",
+      "values": [
+        { "value": "cosine", "description": "余弦相似度（默认，推荐用于文本嵌入）" },
+        { "value": "l2", "description": "欧氏距离（检索时换算为 1/(1+d) 保证越大越相似）" },
+        { "value": "dot", "description": "内积（越大越相似）" }
+      ]
     },
     {
       "name": "spring.ai.custom.vector-store.redis-key-prefix",
@@ -385,6 +511,12 @@
       "type": "java.lang.Integer",
       "defaultValue": 3000,
       "description": "Milvus SDK 连接超时毫秒数（仅 type=milvus 生效；默认 3000ms）。"
+    },
+    {
+      "name": "spring.ai.custom.rag.retrieval-tool.enable",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "是否在 RAG 启用时自动注册 RagRetrievalTool（将检索能力暴露为 Agent 可用的 function-calling 工具）；设为 false 可禁用，由业务方自行注册自定义工具。"
     }
   ],
   "hints": [
@@ -423,6 +555,14 @@
         { "value": "redis", "description": "Redis 持久化（需 spring-boot-starter-data-redis）" },
         { "value": "pgvector", "description": "PostgreSQL + pgvector（需 JDBC DataSource + pgvector 扩展）" },
         { "value": "milvus", "description": "Milvus 向量数据库（需 milvus-sdk-java）" }
+      ]
+    },
+    {
+      "name": "spring.ai.custom.rag.rerank.type",
+      "values": [
+        { "value": "none", "description": "不重排（默认），保持向量相似度顺序" },
+        { "value": "mmr", "description": "MMR 重排，相关性与多样性平衡，本地计算无外部依赖" },
+        { "value": "http", "description": "外部重排服务（Cohere / Jina / DashScope 等），失败自动回退" }
       ]
     }
   ]

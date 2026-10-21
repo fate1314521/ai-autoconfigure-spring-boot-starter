@@ -31,6 +31,12 @@ public class AgentProperties {
      */
     private int toolPoolMaxThreads = 10;
 
+    /**
+     * Agent 实例名称，用于工具执行线程命名（{@code ai-agent-tool-exec-{instanceName}}）。
+     * <p>多实例/多 Agent 场景下可避免线程同名，便于日志与线程栈定位来源；留空回退 default。</p>
+     */
+    private String instanceName = "aiAgentExecutor";
+
     public int getMaxIterations() {
         return maxIterations;
     }
@@ -61,5 +67,13 @@ public class AgentProperties {
 
     public void setToolPoolMaxThreads(int toolPoolMaxThreads) {
         this.toolPoolMaxThreads = toolPoolMaxThreads;
+    }
+
+    public String getInstanceName() {
+        return instanceName;
+    }
+
+    public void setInstanceName(String instanceName) {
+        this.instanceName = instanceName;
     }
 }

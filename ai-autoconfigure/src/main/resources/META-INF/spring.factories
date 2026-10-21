@@ -1,2 +1,3 @@
 org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
-  com.ai.autoconfigure.AiAutoConfiguration
+  com.ai.autoconfigure.AiAutoConfiguration,\
+  com.ai.autoconfigure.rag.RagAutoConfiguration

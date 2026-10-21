@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -100,7 +101,7 @@ public class RedisVectorStore implements AiVectorStore {
                 if (filter != null && !filter.isEmpty() && !matchFilter(doc.getMetadata(), filter)) {
                     continue;
                 }
-                float score = cosineSimilarity(queryEmbedding, doc.getEmbedding());
+                float score = score(queryEmbedding, doc.getEmbedding());
                 scored.add(new ScoredDoc(doc, score));
             } catch (Exception e) {
                 log.warn("[AI-VECTOR-REDIS] search 跳过文档 id={}: {}", id, e.getMessage());
@@ -112,7 +113,10 @@ public class RedisVectorStore implements AiVectorStore {
         List<VectorDocument> result = new ArrayList<>();
         int count = Math.min(topK, scored.size());
         for (int i = 0; i < count; i++) {
-            result.add(scored.get(i).doc);
+            VectorDocument doc = scored.get(i).doc;
+            // 回填相似度得分：RAG 的 min-score 过滤与 MMR 重排依赖此字段
+            doc.setSimilarityScore(scored.get(i).score);
+            result.add(doc);
         }
         return result;
     }
@@ -131,6 +135,31 @@ public class RedisVectorStore implements AiVectorStore {
             if (deleteById(id)) {
                 count++;
             }
+        }
+        return count;
+    }
+
+    @Override
+    public int deleteByDocIdPrefix(String docIdPrefix) {
+        if (!StringUtils.hasText(docIdPrefix)) {
+            return 0;
+        }
+        String prefix = properties.getRedisKeyPrefix() + "doc:" + docIdPrefix;
+        Set<String> allIds = redisTemplate.opsForSet().members(getIdsKey());
+        if (allIds == null || allIds.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        List<String> toDelete = new ArrayList<>();
+        for (String id : allIds) {
+            if (id.startsWith(docIdPrefix)) {
+                toDelete.add(id);
+            }
+        }
+        for (String id : toDelete) {
+            redisTemplate.opsForSet().remove(getIdsKey(), id);
+            redisTemplate.delete(getDocKey(id));
+            count++;
         }
         return count;
     }
@@ -176,6 +205,34 @@ public class RedisVectorStore implements AiVectorStore {
             }
         }
         return true;
+    }
+
+    /**
+     * 按 {@code vector-store.similarity} 配置计算相似度（统一为「越大越相似」）：
+     * cosine → 余弦；l2 → {@code 1/(1+欧氏距离)}；dot → 内积。
+     * 与其他向量库实现保持一致，避免 min-score 过滤语义因存储实现不同而漂移。
+     */
+    private float score(float[] query, float[] target) {
+        if (target == null || query.length != target.length) {
+            return 0f;
+        }
+        String similarity = properties.getSimilarity();
+        if ("l2".equalsIgnoreCase(similarity)) {
+            double sum = 0.0D;
+            for (int i = 0; i < query.length; i++) {
+                double diff = query[i] - target[i];
+                sum += diff * diff;
+            }
+            return (float) (1.0D / (1.0D + Math.sqrt(sum)));
+        }
+        if ("dot".equalsIgnoreCase(similarity)) {
+            double dot = 0.0D;
+            for (int i = 0; i < query.length; i++) {
+                dot += (double) query[i] * target[i];
+            }
+            return (float) dot;
+        }
+        return cosineSimilarity(query, target);
     }
 
     /** 余弦相似度（0~1 越高越相似） */

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.util.StringUtils;
 
 import java.lang.reflect.Method;
 import java.sql.Connection;
@@ -183,8 +184,10 @@ public class PgVectorStore implements AiVectorStore {
             String mCol = properties.getPgMetadataColumn();
 
             StringBuilder sql = new StringBuilder();
+            // distance 作为输出列并按其升序排列：一次绑定查询向量即可（ORDER BY 引用输出列别名）
             sql.append("SELECT id, content, ").append(vCol).append("::text AS v, ")
-                    .append(mCol).append("::text AS m ");
+                    .append(mCol).append("::text AS m, (")
+                    .append(vCol).append(" ").append(distanceOperator()).append(" ?::vector) AS d ");
             sql.append("FROM ").append(table).append(" ");
             sql.append("WHERE ").append(vCol).append(" IS NOT NULL ");
 
@@ -194,19 +197,20 @@ public class PgVectorStore implements AiVectorStore {
                 }
             }
 
-            sql.append("ORDER BY ").append(vCol).append(" <-> ?::vector ASC ");
+            sql.append("ORDER BY d ASC ");
             sql.append("LIMIT ?");
 
             try (Connection conn = getConnection();
                  PreparedStatement ps = conn.prepareStatement(sql.toString())) {
                 int idx = 1;
+                // 绑定顺序严格按 SQL 文本顺序：SELECT 中的距离参数 → WHERE 过滤参数 → LIMIT
+                ps.setString(idx++, toPgVectorString(queryEmbedding));
                 if (filter != null) {
                     for (Map.Entry<String, Object> entry : filter.entrySet()) {
                         ps.setString(idx++, entry.getKey());
                         ps.setString(idx++, entry.getValue().toString());
                     }
                 }
-                ps.setString(idx++, toPgVectorString(queryEmbedding));
                 ps.setInt(idx++, topK);
 
                 List<VectorDocument> results = new ArrayList<>();
@@ -223,8 +227,11 @@ public class PgVectorStore implements AiVectorStore {
                                         new TypeReference<Map<String, Object>>() {});
                             } catch (Exception ignored) {}
                         }
-                        results.add(new VectorDocument(id, content,
-                                fromPgVectorString(v, queryEmbedding.length), metadata));
+                        VectorDocument document = new VectorDocument(id, content,
+                                fromPgVectorString(v, queryEmbedding.length), metadata);
+                        // 回填相似度得分：RAG 的 min-score 过滤与 MMR 重排依赖此字段
+                        document.setSimilarityScore(toSimilarity(rs.getDouble("d")));
+                        results.add(document);
                     }
                 }
                 return results;
@@ -233,6 +240,37 @@ public class PgVectorStore implements AiVectorStore {
             log.error("[AI-VECTOR-PG] search failed: err={}", e.getMessage());
             throw new RuntimeException("PgVectorStore search failed", e);
         }
+    }
+
+    /**
+     * 按 similarity 配置返回 pgvector 距离运算符：
+     * cosine → {@code <=>}、dot → {@code <#>}（负内积）、其余（l2）→ {@code <->}。
+     * 使排序与 {@code vector-store.similarity} 配置一致，而非固定使用 L2 距离。
+     */
+    String distanceOperator() {
+        String similarity = properties.getSimilarity();
+        if ("cosine".equalsIgnoreCase(similarity)) {
+            return "<=>";
+        }
+        if ("dot".equalsIgnoreCase(similarity)) {
+            return "<#>";
+        }
+        return "<->";
+    }
+
+    /**
+     * 将 pgvector 距离换算为相似度得分（越大越相似），供 min-score 过滤与 MMR 重排使用：
+     * cosine: {@code 1 - d}（d ∈ [0,2]）；dot: {@code -d}（pgvector 返回负内积）；l2: {@code 1/(1+d)}。
+     */
+    double toSimilarity(double distance) {
+        String similarity = properties.getSimilarity();
+        if ("cosine".equalsIgnoreCase(similarity)) {
+            return 1.0D - distance;
+        }
+        if ("dot".equalsIgnoreCase(similarity)) {
+            return -distance;
+        }
+        return 1.0D / (1.0D + distance);
     }
 
     @Override
@@ -256,6 +294,26 @@ public class PgVectorStore implements AiVectorStore {
         int count = 0;
         for (String id : ids) { if (deleteById(id)) count++; }
         return count;
+    }
+
+    @Override
+    public int deleteByDocIdPrefix(String docIdPrefix) {
+        if (!StringUtils.hasText(docIdPrefix)) {
+            return 0;
+        }
+        try {
+            // 块 ID 约定为 {docId}#{chunkIndex}，使用 LIKE 匹配前缀
+            String table = properties.getPgTable();
+            String sql = "DELETE FROM " + table + " WHERE id LIKE ?";
+            try (Connection conn = getConnection();
+                 PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, docIdPrefix + "%");
+                return ps.executeUpdate();
+            }
+        } catch (Exception e) {
+            log.error("[AI-VECTOR-PG] deleteByDocIdPrefix failed: prefix={}, err={}", docIdPrefix, e.getMessage());
+            return 0;
+        }
     }
 
     @Override

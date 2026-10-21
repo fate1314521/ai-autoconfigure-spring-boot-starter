@@ -65,6 +65,18 @@ public interface AiVectorStore {
     int deleteByIds(List<String> ids);
 
     /**
+     * 按文档 ID 前缀删除所有相关块（用于文档级删除）
+     * <p>
+     * 块 ID 约定为 {@code {docId}#{chunkIndex}}，此方法删除所有以给定前缀开头的块。
+     * 各实现可优化为单次批量删除（如 SQL LIKE / Redis SCAN + DEL）。
+     * </p>
+     *
+     * @param docIdPrefix 文档 ID 前缀（通常为完整 docId，块 ID 为 {@code docId#0}、{@code docId#1} 等）
+     * @return 实际删除的块数
+     */
+    int deleteByDocIdPrefix(String docIdPrefix);
+
+    /**
      * 当前存储的文档数量
      *
      * @return 文档数量
